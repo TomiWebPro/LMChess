@@ -42,8 +42,9 @@ Finder _resumeControl() => find.byTooltip('Resume');
 /// header) only exists once the controller stops changing.
 Future<void> _selectTab(WidgetTester tester, String name) async {
   await tester.tap(find.text(name));
-  final controller =
-      DefaultTabController.of(tester.element(find.byType(TabBar)));
+  final tabBar = find.byType(TabBar);
+  final controller = tester.widget<TabBar>(tabBar).controller ??
+      DefaultTabController.of(tester.element(tabBar));
   for (var i = 0; i < 20 && controller.indexIsChanging; i++) {
     await tester.pump(const Duration(milliseconds: 300));
   }

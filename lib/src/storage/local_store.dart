@@ -66,6 +66,7 @@ import '../diagnostics/app_log.dart';
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -150,11 +151,14 @@ class LocalAppStore implements AppRepository, EventStore {
   /// `getApplicationDocumentsDirectory()/<dbDirName>`.
   Future<void> init({String? dbPath}) async {
     if (_ready) return;
-    final dir =
-        dbPath ??
-        '${(await getApplicationDocumentsDirectory()).path}${Platform.pathSeparator}$dbDirName';
-    await Directory(dir).create(recursive: true);
-    await Hive.initFlutter(dir);
+    final dir = kIsWeb
+        ? null
+        : dbPath ??
+              '${(await getApplicationDocumentsDirectory()).path}${Platform.pathSeparator}$dbDirName';
+    if (dir != null) {
+      await Directory(dir).create(recursive: true);
+      await Hive.initFlutter(dir);
+    }
     _agents = await _openBoxSafe(StorageBoxes.agents, dir);
     _games = await _openBoxSafe(StorageBoxes.games, dir);
     _events = await _openBoxSafe(StorageBoxes.events, dir);
@@ -229,10 +233,11 @@ class LocalAppStore implements AppRepository, EventStore {
   // -- Corrupt-box recovery -------------------------------------------
 
   /// Opens [name], quarantining and recreating it if `openBox` throws.
-  Future<Box> _openBoxSafe(String name, String dir) async {
+  Future<Box> _openBoxSafe(String name, String? dir) async {
     try {
       return await Hive.openBox(name);
     } on Object catch (error, stack) {
+      if (dir == null) rethrow;
       _quarantinedBoxes.add(name);
       AppLog.current.error(
         'LocalAppStore: box "$name" failed to open; quarantining',
@@ -844,11 +849,7 @@ class LocalAppStore implements AppRepository, EventStore {
     // A negative retention count is nonsensical and would underflow the
     // `list.length - keepLastN` bound below into a RangeError.
     if (keepLastN != null && keepLastN < 0) {
-      throw ArgumentError.value(
-        keepLastN,
-        'keepLastN',
-        'must be >= 0',
-      );
+      throw ArgumentError.value(keepLastN, 'keepLastN', 'must be >= 0');
     }
     final cutoff = olderThan == null
         ? null

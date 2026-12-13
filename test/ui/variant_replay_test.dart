@@ -738,7 +738,7 @@ void main() {
 
     expect(find.text('Engine review'), findsOneWidget);
     expect(
-      find.textContaining('Replay works without an engine'),
+      find.text('No analysis yet'),
       findsOneWidget,
     );
   });

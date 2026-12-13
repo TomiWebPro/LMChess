@@ -10,6 +10,12 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:llm_chess_arena/src/agent/agent_config.dart' as backend;
+import 'package:llm_chess_arena/src/llm/provider.dart';
+import 'package:llm_chess_arena/src/storage/memory_store.dart';
+import 'package:llm_chess_arena/src/storage/secure_key_store.dart';
 import 'package:llm_chess_arena/src/ui/backend_bridge.dart';
 import 'package:llm_chess_arena/src/ui/ui_models.dart';
 
@@ -26,6 +32,116 @@ final sampleConfig = AgentConfig(
 );
 
 void main() {
+  test('bundled prompts stay neutral when demo agents are restored', () async {
+    final repository = MemoryAppRepository();
+    final catalog = AgentListStore(repository: Future.value(repository));
+    addTearDown(catalog.dispose);
+    final white = catalog.byId('demo-white')!;
+    final black = catalog.byId('demo-black')!;
+    expect(white.systemPrompt, 'Prefer classical openings.');
+    expect(black.systemPrompt, 'Prefer counterplay.');
+
+    await catalog.saveAgent(
+      white.copyWith(systemPrompt: 'You play White. Prefer classical openings.'),
+    );
+    await catalog.saveAgent(black.copyWith(systemPrompt: 'Look for tactics.'));
+
+    final restored = AgentListStore(repository: Future.value(repository));
+    addTearDown(restored.dispose);
+    await Future<void>.delayed(Duration.zero);
+    expect(restored.byId(white.id)?.systemPrompt, 'Prefer classical openings.');
+    expect(restored.byId(black.id)?.systemPrompt, 'Look for tactics.');
+  });
+
+  test(
+    'saved agent settings restore the endpoint and secure key reference',
+    () async {
+      final repository = MemoryAppRepository();
+      final catalog = AgentListStore(repository: Future.value(repository));
+      addTearDown(catalog.dispose);
+      final agent = sampleConfig.copyWith(
+        provider: 'custom',
+        baseUrl: 'https://gateway.example/v1',
+        apiKeyRef: 'opaque-ref',
+      );
+      await catalog.saveAgent(agent);
+      await catalog.deleteAgent('demo-black');
+
+      final restored = AgentListStore(repository: Future.value(repository));
+      addTearDown(restored.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(restored.byId(agent.id)?.baseUrl, agent.baseUrl);
+      expect(restored.byId(agent.id)?.apiKeyRef, 'opaque-ref');
+      expect(restored.byId('demo-black'), isNull);
+    },
+  );
+
+  test(
+    'OpenCode Go sends the documented routes and seat session header',
+    () async {
+      final config = sampleConfig.copyWith(
+        provider: 'opencode-go',
+        apiKeyRef: 'opaque-ref',
+      );
+      final client = MockClient((request) async {
+        expect(request.headers['authorization'], 'Bearer fake-go-key');
+        if (request.method == 'GET') {
+          expect(request.url.path, '/inference/go/v1/usage');
+          return http.Response('{}', 200);
+        }
+        expect(request.url.path, '/inference/go/openai/v1/chat/completions');
+        expect(request.headers['x-opencode-session'], 'ses_game-seat');
+        return http.Response('data: [DONE]\n\n', 200);
+      });
+      addTearDown(client.close);
+      final provider = backend.createProvider(
+        toBackendAgent(config),
+        apiKeyResolver: (_) => 'fake-go-key',
+        httpClient: client,
+      );
+      expect(await provider.testConnection(), isTrue);
+      final events = await provider
+          .streamMove(
+            const AgentRequest(
+              systemPrompt: '',
+              userPrompt: 'Play a move',
+              sessionId: 'game-seat',
+            ),
+          )
+          .toList();
+      expect(events.last.kind, StreamEventKind.done);
+    },
+  );
+
+  test(
+    'a custom endpoint is used in play and tested with the unsaved key',
+    () async {
+      final config = sampleConfig.copyWith(
+        provider: 'custom',
+        baseUrl: 'https://gateway.example/team/v1/chat/completions',
+      );
+      expect(toBackendAgent(config).baseUrl, 'https://gateway.example/team/v1');
+      final client = MockClient((request) async {
+        expect(
+          request.url.toString(),
+          'https://gateway.example/team/v1/models',
+        );
+        expect(request.headers['authorization'], 'Bearer temporary-test-key');
+        return http.Response('{"data":[]}', 200);
+      });
+      addTearDown(client.close);
+      expect(
+        await testAgentConnection(
+          config,
+          const SecureKeyStore(),
+          inlineSecret: 'temporary-test-key',
+          httpClient: client,
+        ),
+        isTrue,
+      );
+    },
+  );
+
   group('connectionTesterProvider (§10.4 seam)', () {
     test('defaults to a ConnectionTester (factory resolvable, pure)', () {
       final container = ProviderContainer();
@@ -51,8 +167,9 @@ void main() {
         ),
       );
 
-      final container =
-          ProviderScope.containerOf(tester.element(find.byType(SizedBox)));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SizedBox)),
+      );
       final fn = container.read(connectionTesterProvider);
 
       expect(fn(sampleConfig), completes);
@@ -73,8 +190,9 @@ void main() {
         ),
       );
 
-      final container =
-          ProviderScope.containerOf(tester.element(find.byType(SizedBox)));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SizedBox)),
+      );
       final fn = container.read(connectionTesterProvider);
 
       final ok = await fn(sampleConfig);
@@ -82,26 +200,29 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('override may inspect inlineSecret passthrough',
-        (tester) async {
+    testWidgets('override may inspect inlineSecret passthrough', (
+      tester,
+    ) async {
       var receivedSecret = <String?>[];
 
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            connectionTesterProvider.overrideWithValue(
-              (agent, {inlineSecret}) async {
-                receivedSecret.add(inlineSecret);
-                return true;
-              },
-            ),
+            connectionTesterProvider.overrideWithValue((
+              agent, {
+              inlineSecret,
+            }) async {
+              receivedSecret.add(inlineSecret);
+              return true;
+            }),
           ],
           child: const SizedBox.shrink(),
         ),
       );
 
-      final container =
-          ProviderScope.containerOf(tester.element(find.byType(SizedBox)));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SizedBox)),
+      );
       final fn = container.read(connectionTesterProvider);
 
       await fn(sampleConfig, inlineSecret: 'my-secret-key');
@@ -156,10 +277,12 @@ void main() {
         tester.element(find.text('inner')),
       );
 
-      final outerOk = await outerContainer
-          .read(connectionTesterProvider)(sampleConfig);
-      final innerOk = await innerContainer
-          .read(connectionTesterProvider)(sampleConfig);
+      final outerOk = await outerContainer.read(connectionTesterProvider)(
+        sampleConfig,
+      );
+      final innerOk = await innerContainer.read(connectionTesterProvider)(
+        sampleConfig,
+      );
 
       expect(outerOk, isTrue);
       expect(innerOk, isFalse);
@@ -182,8 +305,7 @@ void main() {
       // Invocation behaviour is pinned by the override tests above.
     });
 
-    testWidgets(
-        'default tester resolves without opening a socket '
+    testWidgets('default tester resolves without opening a socket '
         '(network behaviour is the production seam)', (tester) async {
       // Resolving the default wraps testAgentConnection, which would ping a
       // real LLM endpoint — widget tests must never open an HTTP socket (see
@@ -201,8 +323,9 @@ void main() {
         ),
       );
 
-      final container =
-          ProviderScope.containerOf(tester.element(find.byType(SizedBox)));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SizedBox)),
+      );
       final fn = container.read(connectionTesterProvider);
       expect(fn, isA<ConnectionTester>());
 

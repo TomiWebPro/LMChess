@@ -39,10 +39,12 @@ class _DragHost extends StatefulWidget {
     super.key,
     this.useMoveAttempt = true,
     this.orientationWhite = true,
+    this.scrollController,
   });
 
   final bool useMoveAttempt;
   final bool orientationWhite;
+  final ScrollController? scrollController;
 
   @override
   State<_DragHost> createState() => _DragHostState();
@@ -90,31 +92,37 @@ class _DragHostState extends State<_DragHost> {
 
   @override
   Widget build(BuildContext context) {
+    final board = Center(
+      child: SizedBox(
+        width: 400,
+        height: 400,
+        child: Chessboard(
+          squares: _hostBoard,
+          orientationWhite: widget.orientationWhite,
+          selected: _selected,
+          legalTargets: _legal,
+          boardTheme: BoardTheme.classic,
+          pieceTheme: PieceTheme.meridian,
+          onTapSquare: _onTap,
+          canDragSquare: _isWhite,
+          onMoveAttempt: widget.useMoveAttempt
+              ? (from, to) => setState(() {
+                  moves.add('$from$to');
+                  _selected = null;
+                  _legal = const <String>[];
+                })
+              : null,
+        ),
+      ),
+    );
     return MaterialApp(
       home: Scaffold(
-        body: Center(
-          child: SizedBox(
-            width: 400,
-            height: 400,
-            child: Chessboard(
-              squares: _hostBoard,
-              orientationWhite: widget.orientationWhite,
-              selected: _selected,
-              legalTargets: _legal,
-              boardTheme: BoardTheme.classic,
-              pieceTheme: PieceTheme.meridian,
-              onTapSquare: _onTap,
-              canDragSquare: _isWhite,
-              onMoveAttempt: widget.useMoveAttempt
-                  ? (from, to) => setState(() {
-                      moves.add('$from$to');
-                      _selected = null;
-                      _legal = const <String>[];
-                    })
-                  : null,
-            ),
-          ),
-        ),
+        body: widget.scrollController == null
+            ? board
+            : SingleChildScrollView(
+                controller: widget.scrollController,
+                child: Column(children: [board, const SizedBox(height: 700)]),
+              ),
       ),
     );
   }
@@ -245,8 +253,70 @@ Future<void> _dragSemanticSquares(
 }
 
 void main() {
-
   group('§15.1 drag and drop', () {
+    testWidgets(
+      'a mouse click still selects once and allows click-click moves',
+      (tester) async {
+        await _pumpHost(tester, const _DragHost());
+        final state = tester.state<_DragHostState>(find.byType(_DragHost));
+
+        await tester.tapAt(
+          _centerOf(tester, 'e2'),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        expect(state.taps, ['e2']);
+        expect(
+          find.byKey(const ValueKey<String>('chessboard-drag-overlay')),
+          findsNothing,
+        );
+
+        await tester.tapAt(
+          _centerOf(tester, 'e4'),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        expect(state.moves, ['e2e4']);
+      },
+    );
+
+    testWidgets('a quick drop works before the selection frame', (
+      tester,
+    ) async {
+      await _pumpHost(tester, const _DragHost());
+      final state = tester.state<_DragHostState>(find.byType(_DragHost));
+      final gesture = await tester.startGesture(
+        _centerOf(tester, 'e2'),
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.moveTo(_centerOf(tester, 'e4'));
+      await gesture.up();
+      await tester.pump();
+
+      expect(state.moves, ['e2e4']);
+    });
+
+    testWidgets('touch drags a piece and scrolls from an empty square', (
+      tester,
+    ) async {
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await _pumpHost(tester, _DragHost(scrollController: scroll));
+      final state = tester.state<_DragHostState>(find.byType(_DragHost));
+      await _dragBetween(
+        tester,
+        from: 'e2',
+        to: 'e4',
+        kind: PointerDeviceKind.touch,
+      );
+      expect(state.moves, ['e2e4']);
+      expect(scroll.offset, 0);
+
+      await tester.dragFrom(_centerOf(tester, 'a4'), const Offset(0, -100));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(0));
+    });
+
     testWidgets('mouse drag e2→e4 selects, lifts, and calls onMoveAttempt', (
       tester,
     ) async {
@@ -258,15 +328,21 @@ void main() {
         _centerOf(tester, 'e2'),
         kind: PointerDeviceKind.mouse,
       );
+      await tester.pump();
+      final lifted = find.byKey(
+        const ValueKey<String>('chessboard-drag-overlay'),
+      );
+      expect(state.taps, <String>['e2']);
+      expect(tester.getCenter(lifted), _centerOf(tester, 'e2'));
+
+      // Even a single pixel of motion updates the lifted piece.
+      final next = _centerOf(tester, 'e2') + const Offset(1, 0);
+      await gesture.moveTo(next);
+      await tester.pump();
+      expect(tester.getCenter(lifted), next);
+
       await gesture.moveTo(_centerOf(tester, 'e4'));
       await tester.pump();
-
-      // Drag-start selection ran through the host's tap contract.
-      expect(state.taps, <String>['e2']);
-      expect(
-        find.byKey(const ValueKey<String>('chessboard-drag-overlay')),
-        findsOneWidget,
-      );
       expect(
         find.byKey(const ValueKey<String>('drag-hover-e4')),
         findsOneWidget,
@@ -477,33 +553,55 @@ void main() {
   });
 
   group('§15.1 PlayScreen wiring', () {
-    testWidgets('mouse drag e2→e4 plays the human move', (tester) async {
-      await _pumpPlayApp(tester);
-      expect(find.bySemanticsLabel('White piece on e2'), findsOneWidget);
+    testWidgets(
+      'a quick mouse drop paints the destination in the first frame',
+      (tester) async {
+        await _pumpPlayApp(tester);
+        expect(find.bySemanticsLabel('White piece on e2'), findsOneWidget);
 
-      final start = tester.getCenter(
-        find.bySemanticsLabel('White piece on e2'),
-      );
-      final destination = tester.getCenter(
-        find.bySemanticsLabel('Empty square e4'),
-      );
-      final gesture = await tester.startGesture(
-        start,
-        kind: PointerDeviceKind.mouse,
-      );
-      await gesture.moveTo(destination);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
-      await gesture.up();
-      await tester.pump();
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+        final start = tester.getCenter(
+          find.bySemanticsLabel('White piece on e2'),
+        );
+        final destination = tester.getCenter(
+          find.bySemanticsLabel('Empty square e4'),
+        );
+        final gesture = await tester.startGesture(
+          start,
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.moveTo(destination);
+        await gesture.up();
+        await tester.pump();
 
-      expect(find.bySemanticsLabel('White piece on e4'), findsOneWidget);
-      expect(find.bySemanticsLabel('White piece on e2'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+        expect(find.bySemanticsLabel('White piece on e4'), findsOneWidget);
+        expect(find.bySemanticsLabel('White piece on e2'), findsNothing);
+        final piece = find.byKey(const ValueKey<String>('piece-e4-wP'));
+        expect(piece, findsOneWidget);
+        expect(
+          tester
+              .widget<Opacity>(
+                find.descendant(of: piece, matching: find.byType(Opacity)),
+              )
+              .opacity,
+          1,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(Chessboard),
+            matching: find.ancestor(
+              of: piece,
+              matching: find.byType(FadeTransition),
+            ),
+          ),
+          findsNothing,
+        );
+        // Let the mock reply finish after checking the drop's first frame.
+        for (var i = 0; i < 4; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets('touch drag d2→d4 plays the human move', (tester) async {
       await _pumpPlayApp(tester);

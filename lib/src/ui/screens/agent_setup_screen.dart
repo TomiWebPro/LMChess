@@ -32,22 +32,41 @@ library;
 import '../../diagnostics/app_log.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../agent/agent_config.dart' show validateBaseUrl;
 import '../../storage/secure_key_store.dart';
-import '../backend_bridge.dart';
+import '../backend/agent_providers.dart';
+import '../providers/backend_providers.dart';
 import '../ui_models.dart';
 
 /// Supported provider keys for the setup form dropdown.
 const List<String> kAgentProviders = <String>[
   'openai',
   'anthropic',
+  'opencode-go',
   'gemini',
+  'openrouter',
+  'ollama',
   'custom',
-  'demo',
   'stockfish',
+  'demo',
 ];
+
+String agentProviderLabel(String provider) => switch (provider) {
+  'openai' => 'OpenAI (ChatGPT models)',
+  'anthropic' => 'Anthropic (Claude)',
+  'opencode-go' => 'OpenCode Go',
+  'gemini' => 'Google Gemini',
+  'openrouter' => 'OpenRouter',
+  'ollama' => 'Ollama',
+  'custom' => 'Custom · OpenAI-compatible',
+  'stockfish' => kIsWeb ? 'Pawn (Stockfish fallback)' : 'Stockfish',
+  'demo' || 'mock' => 'Offline demo',
+  _ => provider,
+};
 
 /// Create/edit form for one agent configuration.
 class AgentSetupScreen extends ConsumerStatefulWidget {
@@ -73,6 +92,7 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
 
   late final TextEditingController _name;
   late final TextEditingController _model;
+  late final TextEditingController _endpoint;
   late final TextEditingController _maxTokens;
   late final TextEditingController _system;
   late final TextEditingController _userTemplate;
@@ -88,6 +108,7 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
 
   late String _provider;
   late double _temperature;
+  AgentConfig? _original;
 
   /// Stockfish playing strength, edited only when [_provider] is stockfish.
   late double _stockfishElo;
@@ -116,8 +137,18 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
     _keyStore = widget.keyStore ?? const SecureKeyStore();
     _tester = ref.read(connectionTesterProvider);
     final existing = ref.read(agentListProvider).byId(widget.agentId);
+    _original = existing;
+    final provider = existing?.provider;
+    _provider = provider == 'mock'
+        ? 'demo'
+        : kAgentProviders.contains(provider)
+        ? provider!
+        : kAgentProviders.first;
     _name = TextEditingController(text: existing?.name ?? '');
     _model = TextEditingController(text: existing?.model ?? '');
+    _endpoint = TextEditingController(
+      text: existing?.baseUrl ?? defaultAgentEndpoint(_provider) ?? '',
+    );
     _maxTokens = TextEditingController(text: '${existing?.maxTokens ?? 1024}');
     _system = TextEditingController(text: existing?.systemPrompt ?? '');
     _userTemplate = TextEditingController(
@@ -125,9 +156,11 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
     );
     _apiKey = TextEditingController();
     _apiKeyRef = existing?.apiKeyRef;
-    _provider = existing?.provider ?? kAgentProviders.first;
-    _temperature = existing?.temperature ?? 0.7;
-    _stockfishElo = (existing?.stockfishElo ?? 1500).toDouble();
+    _temperature = (existing?.temperature ?? 0.7).clamp(0, 2);
+    _stockfishElo = (existing?.stockfishElo ?? 1500).toDouble().clamp(
+      400,
+      3600,
+    );
     _loadKeyPresence();
   }
 
@@ -135,6 +168,7 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
   void dispose() {
     _name.dispose();
     _model.dispose();
+    _endpoint.dispose();
     _maxTokens.dispose();
     _system.dispose();
     _userTemplate.dispose();
@@ -170,201 +204,380 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
     setState(() => _hasStoredKey = has);
   }
 
-  /// Builds the config from the form fields (without an API-key ref).
+  bool get _stockfish => _provider == 'stockfish';
+  bool get _demo => _provider == 'demo';
+  bool get _usesApi => !_stockfish && !_demo;
+
+  String? get _baseUrl => _usesApi
+      ? normalizeAgentEndpoint(_provider, _endpoint.text) ??
+            defaultAgentEndpoint(_provider)
+      : null;
+
+  bool get _canUseStoredKey {
+    final original = _original;
+    if (!_usesApi || original == null || original.provider != _provider) {
+      return false;
+    }
+    final originalEndpoint =
+        normalizeAgentEndpoint(_provider, original.baseUrl) ??
+        defaultAgentEndpoint(_provider);
+    return originalEndpoint == _baseUrl;
+  }
+
+  void _selectProvider(String? provider) {
+    if (provider == null || provider == _provider) return;
+    setState(() {
+      _provider = provider;
+      final original = _original?.provider == provider ? _original : null;
+      _model.text = original?.model ?? (provider == 'demo' ? 'demo-1' : '');
+      _endpoint.text =
+          original?.baseUrl ?? defaultAgentEndpoint(provider) ?? '';
+      _apiKey.clear();
+      _problems = const [];
+      _testResult = null;
+    });
+  }
+
+  List<String> _problems = const [];
+
+  /// Builds the config from the visible fields.
   AgentConfig _formConfig({String? apiKeyRef}) {
+    final model = _model.text.trim();
     return AgentConfig(
       id: widget.agentId ?? const Uuid().v4(),
       name: _name.text.trim(),
       provider: _provider,
-      model: _model.text.trim(),
-      temperature: _temperature,
-      maxTokens: int.tryParse(_maxTokens.text.trim()) ?? 0,
-      systemPrompt: _system.text,
-      userPromptTemplate: _userTemplate.text,
+      model: _stockfish
+          ? 'stockfish'
+          : _demo
+          ? 'demo-1'
+          : _provider == 'opencode-go'
+          ? model.replaceFirst(RegExp(r'^opencode-go/'), '')
+          : model,
+      baseUrl: _baseUrl,
+      temperature: _usesApi ? _temperature : 0.7,
+      maxTokens: _usesApi ? (int.tryParse(_maxTokens.text.trim()) ?? 0) : 1024,
+      systemPrompt: _stockfish ? '' : _system.text,
+      userPromptTemplate: _stockfish ? '' : _userTemplate.text,
       apiKeyRef: apiKeyRef,
       stockfishElo: _stockfishElo.round(),
+      createdAt: _original?.createdAt,
     );
+  }
+
+  String get _providerDetails => switch (_provider) {
+    'openai' => 'Use an OpenAI API key and a model that supports Chat Completions and tools.',
+    'anthropic' =>
+      'Use a Claude API key and a model ID from the Claude Console.',
+    'opencode-go' =>
+      'Use a Go API key and a model ID. Go is designed for coding agents and may reject chess traffic.'
+          '${kIsWeb ? ' Direct Go requests also require a desktop build.' : ''}',
+    'gemini' =>
+      'Use a Gemini API key and a model that supports function calling.',
+    'openrouter' => 'Use the provider/model ID shown in OpenRouter.',
+    'ollama' =>
+      'Use the name of a tool-capable model installed on your Ollama server.',
+    'custom' =>
+      'Use an endpoint that supports streaming Chat Completions with tools.',
+    'stockfish' =>
+      kIsWeb
+          ? 'Pawn plays locally in your browser when you select Stockfish. It uses a fixed model strength.'
+          : 'Use the local Stockfish engine with a target playing strength.',
+    _ => 'Play against a built-in demo agent.',
+  };
+
+  String? get _modelExample => switch (_provider) {
+    'openai' => 'gpt-4o',
+    'anthropic' => 'claude-sonnet-4-5',
+    'opencode-go' => 'kimi-k3',
+    'openrouter' => 'openai/gpt-4o',
+    _ => null,
+  };
+
+  void _refreshFeedback(String _) {
+    if (_testResult == null && _problems.isEmpty) return;
+    setState(() {
+      _testResult = null;
+      _problems = const [];
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isEdit = widget.agentId != null;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                isEdit ? 'Edit agent' : 'New agent',
-                style: theme.textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _name,
-                decoration: const InputDecoration(
-                  labelText: 'Display name',
-                  border: OutlineInputBorder(),
+    final busy = _saving || _testing;
+    final actions = _formActions(theme, isEdit: isEdit, busy: busy);
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final pinActions = constraints.maxWidth < 860;
+          return Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1120),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            isEdit ? 'Edit agent' : 'New agent',
+                            style: theme.textTheme.headlineSmall,
+                          ),
+                          const SizedBox(height: 16),
+                          AbsorbPointer(
+                            absorbing: busy,
+                            child: LayoutBuilder(
+                              builder: (context, area) {
+                                final connection = _connectionCard(theme);
+                                final behavior =
+                                    _usesApi || (_stockfish && !kIsWeb)
+                                    ? _behaviorCard(theme)
+                                    : null;
+                                if (behavior == null) return connection;
+                                if (area.maxWidth >= 820) {
+                                  return Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(flex: 5, child: connection),
+                                      const SizedBox(width: 16),
+                                      Expanded(flex: 4, child: behavior),
+                                    ],
+                                  );
+                                }
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    connection,
+                                    const SizedBox(height: 12),
+                                    behavior,
+                                  ],
+                                );
+                              },
+                            ),
+                          ),
+                          if (!pinActions) ...[
+                            const SizedBox(height: 16),
+                            actions,
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(height: 12),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _provider,
-                      decoration: const InputDecoration(
-                        labelText: 'Provider',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: <DropdownMenuItem<String>>[
-                        for (final p in kAgentProviders)
-                          DropdownMenuItem(value: p, child: Text(p)),
-                      ],
-                      onChanged: (v) =>
-                          setState(() => _provider = v ?? _provider),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextFormField(
-                      controller: _model,
-                      decoration: const InputDecoration(
-                        labelText: 'Model id',
-                        hintText: 'gpt-4o',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      'Temperature ${_temperature.toStringAsFixed(2)}',
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                  ),
-                  Expanded(
-                    flex: 2,
-                    child: Slider(
-                      value: _temperature,
-                      min: 0,
-                      max: 2,
-                      divisions: 40,
-                      label: _temperature.toStringAsFixed(2),
-                      onChanged: (v) => setState(() => _temperature = v),
-                    ),
-                  ),
-                ],
-              ),
-              TextFormField(
-                controller: _maxTokens,
-                decoration: const InputDecoration(
-                  labelText: 'Max tokens',
-                  border: OutlineInputBorder(),
-                ),
-                keyboardType: TextInputType.number,
-              ),
-              if (_provider == 'stockfish') ...<Widget>[
-                const SizedBox(height: 12),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        'Stockfish Elo ${_stockfishElo.round()}',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                    Expanded(
-                      flex: 2,
-                      child: Slider(
-                        value: _stockfishElo,
-                        min: 400,
-                        max: 3000,
-                        divisions: 26,
-                        label: '${_stockfishElo.round()}',
-                        onChanged: (v) => setState(() => _stockfishElo = v),
-                      ),
-                    ),
-                  ],
+              if (pinActions) ...[
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+                  child: actions,
                 ),
               ],
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _system,
-                decoration: const InputDecoration(
-                  labelText: 'System prompt',
-                  border: OutlineInputBorder(),
-                ),
-                maxLines: 4,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _userTemplate,
-                decoration: const InputDecoration(
-                  labelText: 'User prompt template',
-                  hintText: 'Position: {fen}. Moves: {moves}',
-                  border: OutlineInputBorder(),
-                ),
-                maxLines: 3,
-              ),
-              const SizedBox(height: 16),
-              _buildKeySection(theme),
-              const SizedBox(height: 16),
-              if (_testResult != null)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
-                    color: _testOk
-                        ? theme.colorScheme.secondaryContainer
-                        : theme.colorScheme.errorContainer,
-                  ),
-                  child: Text(
-                    _testResult!,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: _testOk
-                          ? theme.colorScheme.onSecondaryContainer
-                          : theme.colorScheme.onErrorContainer,
-                    ),
-                  ),
-                ),
-              if (_testResult != null) const SizedBox(height: 12),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _testing ? null : _testConnection,
-                      icon: _testing
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                              ),
-                            )
-                          : const Icon(Icons.wifi_tethering_outlined),
-                      label: const Text('Test connection'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _saving ? null : _save,
-                      icon: const Icon(Icons.save_outlined),
-                      label: Text(isEdit ? 'Save' : 'Create'),
-                    ),
-                  ),
-                ],
-              ),
             ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _formActions(
+    ThemeData theme, {
+    required bool isEdit,
+    required bool busy,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_testResult != null || _problems.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                _problems.isNotEmpty ? _problems.join(' ') : _testResult!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: _problems.isEmpty && _testOk
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.error,
+                ),
+              ),
+            ),
           ),
+        OverflowBar(
+          alignment: MainAxisAlignment.end,
+          spacing: 10,
+          overflowSpacing: 4,
+          children: [
+            OutlinedButton.icon(
+              onPressed: busy ? null : _testConnection,
+              icon: _testing
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      _stockfish
+                          ? Icons.memory_outlined
+                          : Icons.wifi_tethering_outlined,
+                    ),
+              label: Text(_stockfish ? 'Check engine' : 'Test connection'),
+            ),
+            FilledButton.icon(
+              onPressed: busy ? null : _save,
+              icon: const Icon(Icons.save_outlined),
+              label: Text(isEdit ? 'Save' : 'Create'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _connectionCard(ThemeData theme) {
+    return _card(theme, _usesApi ? 'Connection' : 'Agent', [
+      TextFormField(
+        controller: _name,
+        decoration: const InputDecoration(labelText: 'Display name'),
+        onChanged: _refreshFeedback,
+      ),
+      DropdownButtonFormField<String>(
+        initialValue: _provider,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Provider'),
+        items: [
+          for (final provider in kAgentProviders)
+            DropdownMenuItem(
+              value: provider,
+              child: Text(
+                agentProviderLabel(provider),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: _selectProvider,
+      ),
+      Text(_providerDetails, style: theme.textTheme.bodySmall),
+      if (_usesApi) ...[
+        TextFormField(
+          key: const ValueKey('agent-api-endpoint'),
+          controller: _endpoint,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: (_) => setState(() {
+            _testResult = null;
+            _problems = const [];
+          }),
+          decoration: InputDecoration(
+            labelText: 'API endpoint',
+            hintText: 'https://your-provider.example/v1',
+            suffixIcon: _provider == 'custom'
+                ? null
+                : IconButton(
+                    tooltip: 'Restore default endpoint',
+                    onPressed: () {
+                      _endpoint.text = defaultAgentEndpoint(_provider) ?? '';
+                      setState(() {
+                        _testResult = null;
+                        _problems = const [];
+                      });
+                    },
+                    icon: const Icon(Icons.restart_alt),
+                  ),
+          ),
+        ),
+        TextFormField(
+          key: const ValueKey('agent-model-id'),
+          controller: _model,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: _refreshFeedback,
+          decoration: InputDecoration(
+            labelText: 'Model ID',
+            floatingLabelBehavior: FloatingLabelBehavior.always,
+            hintText: _modelExample,
+          ),
+        ),
+        _buildKeySection(theme),
+      ],
+    ]);
+  }
+
+  Widget _behaviorCard(ThemeData theme) {
+    if (_stockfish) {
+      return _card(theme, 'Playing strength', [
+        Text('Stockfish Elo ${_stockfishElo.round()}'),
+        Slider(
+          value: _stockfishElo,
+          min: 400,
+          max: 3600,
+          divisions: 32,
+          label: '${_stockfishElo.round()}',
+          onChanged: (value) => setState(() => _stockfishElo = value),
+        ),
+      ]);
+    }
+    return _card(theme, 'Model behavior', [
+      Text('Temperature ${_temperature.toStringAsFixed(2)}'),
+      Slider(
+        value: _temperature,
+        min: 0,
+        max: 2,
+        divisions: 40,
+        label: _temperature.toStringAsFixed(2),
+        onChanged: (value) => setState(() => _temperature = value),
+      ),
+      TextFormField(
+        controller: _maxTokens,
+        decoration: const InputDecoration(
+          labelText: 'Max tokens',
+          helperText: 'Output budget per move',
+        ),
+        keyboardType: TextInputType.number,
+        onChanged: _refreshFeedback,
+      ),
+      TextFormField(
+        controller: _system,
+        decoration: const InputDecoration(
+          labelText: 'System prompt',
+          hintText: 'Play positionally and trade into favorable endgames.',
+        ),
+        minLines: 3,
+        maxLines: 6,
+      ),
+      TextFormField(
+        controller: _userTemplate,
+        decoration: const InputDecoration(
+          labelText: 'Additional instructions',
+          hintText:
+              'Prefer active pieces when several moves are equally strong.',
+        ),
+        minLines: 2,
+        maxLines: 5,
+      ),
+    ]);
+  }
+
+  Widget _card(ThemeData theme, String title, List<Widget> children) {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title, style: theme.textTheme.titleMedium),
+            for (final child in children) ...[
+              const SizedBox(height: 12),
+              child,
+            ],
+          ],
         ),
       ),
     );
@@ -376,26 +589,25 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
   /// shown. Entering a value replaces the stored secret on save; Clear
   /// deletes it immediately.
   Widget _buildKeySection(ThemeData theme) {
+    final stored = _canUseStoredKey && _hasStoredKey;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text('API key', style: theme.textTheme.labelLarge),
-        const SizedBox(height: 4),
         // No extra Semantics(textField: true) wrapper: TextField/EditableText
         // already publishes a text-field node with this label, and nesting a
         // second one produced an ambiguous double text-field node in the
         // accessibility tree.
         TextField(
           controller: _apiKey,
+          key: const ValueKey('agent-api-key'),
           obscureText: true,
           enableSuggestions: false,
           autocorrect: false,
+          onChanged: _refreshFeedback,
           decoration: InputDecoration(
-            labelText: 'API key (write-only, stored securely)',
-            helperText: 'Encrypted on device; never shown again.',
-            helperMaxLines: 2,
-            border: const OutlineInputBorder(),
-            suffixIcon: _hasStoredKey
+            labelText: 'API key',
+            hintText: stored ? 'Saved key' : null,
+            suffixIcon: stored
                 ? IconButton(
                     tooltip: 'Clear stored key',
                     onPressed: _testing ? null : _clearApiKey,
@@ -408,18 +620,18 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
         Row(
           children: <Widget>[
             Icon(
-              _hasStoredKey ? Icons.lock_outline : Icons.lock_open_outlined,
+              stored ? Icons.lock_outline : Icons.lock_open_outlined,
               size: 16,
               color: theme.colorScheme.onSurfaceVariant,
             ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                _hasStoredKey
-                    ? 'A key is stored securely (••••••••). Enter a new key '
-                        'to replace it, or use the delete action to clear it.'
-                    : 'No key stored. Keys are optional for demo/mock and '
-                        'local Ollama agents.',
+                stored
+                    ? 'A key is stored securely. Leave blank to keep it.'
+                    : _hasStoredKey
+                    ? 'Enter a key for this endpoint. The saved key is tied to the previous endpoint.'
+                    : 'Keys are stored on this device. Leave blank for a keyless server.',
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -434,24 +646,32 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
   /// Builds the config from the form, stores a typed key if present, and
   /// upserts into the catalog. Pops afterwards (create and edit alike).
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _testing) return;
     final config = _formConfig();
-    final problems = config.validate();
+    final problems = [...config.validate(), ..._endpointProblems()];
     if (problems.isNotEmpty) {
+      setState(() => _problems = problems);
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(problems.join(' '))));
       return;
     }
-    setState(() => _saving = true);
+    FocusManager.instance.primaryFocus?.unfocus();
+    final catalog = ref.read(agentListProvider);
+    setState(() {
+      _saving = true;
+      _testResult = null;
+      _problems = const [];
+    });
+    String? newKeyRef;
     try {
-      final secret = _apiKey.text.trim();
-      var keyRef = _apiKeyRef;
-      var hasKey = _hasStoredKey;
+      final secret = _usesApi ? _apiKey.text.trim() : '';
+      var keyRef = _canUseStoredKey ? _apiKeyRef : null;
       if (secret.isNotEmpty) {
-        keyRef ??= const Uuid().v4();
+        final replacement = const Uuid().v4();
         try {
-          await _keyStore.writeApiKey(keyRef, secret);
-          hasKey = true;
+          await _keyStore.writeApiKey(replacement, secret);
+          newKeyRef = replacement;
+          keyRef = replacement;
         } catch (_) {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -462,12 +682,35 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
           return;
         }
       }
+      final saved = config.copyWith(apiKeyRef: keyRef);
+      await catalog.saveAgent(saved);
       if (!mounted) return;
-      final saved = config.copyWith(apiKeyRef: hasKey ? keyRef : null);
-      ref.read(agentListProvider).upsertAgent(saved);
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('Saved ${saved.name}')));
       Navigator.maybeOf(context)?.pop();
+    } catch (error, stackTrace) {
+      AppLog.current.warning(
+        'Could not save agent',
+        tag: 'agent-setup',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (newKeyRef != null) {
+        try {
+          await _keyStore.deleteApiKey(newKeyRef);
+        } catch (cleanupError) {
+          AppLog.current.warning(
+            'Could not remove unused key',
+            tag: 'agent-setup',
+            error: cleanupError,
+          );
+        }
+      }
+      if (mounted) {
+        setState(
+          () => _problems = ['Could not save this agent on this device.'],
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -495,9 +738,7 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not clear the stored API key.'),
-        ),
+        const SnackBar(content: Text('Could not clear the stored API key.')),
       );
       return;
     }
@@ -514,16 +755,24 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
   /// endpoint via the injected [connectionTesterProvider] seam. Never logs
   /// the key.
   Future<void> _testConnection() async {
+    if (_testing || _saving) return;
+    final problems = _endpointProblems();
+    if (problems.isNotEmpty) {
+      setState(() => _problems = problems);
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _testing = true;
       _testResult = null;
+      _problems = const [];
     });
-    final probe = _formConfig(apiKeyRef: _hasStoredKey ? _apiKeyRef : null);
+    final probe = _formConfig(apiKeyRef: _canUseStoredKey ? _apiKeyRef : null);
     bool ok;
     try {
       ok = await _tester(
         probe,
-        inlineSecret: _apiKey.text.trim(),
+        inlineSecret: _usesApi ? _apiKey.text.trim() : null,
       );
     } catch (error, stackTrace) {
       // A throwing probe is logged (never silent) — the user-facing result
@@ -541,15 +790,27 @@ class _AgentSetupScreenState extends ConsumerState<AgentSetupScreen> {
       );
     }
     if (!mounted) return;
-    final label =
-        probe.model.isEmpty ? '(no model)' : probe.model;
     setState(() {
       _testing = false;
       _testOk = ok;
-      _testResult = ok
-          ? 'Connection OK for ${probe.provider}/$label.'
-          : 'Connection failed for ${probe.provider}/$label — check the '
-              'model id, base URL and API key, then retry.';
+      _testResult = _stockfish
+          ? (ok
+                ? '${kIsWeb ? 'Pawn' : 'Stockfish'} is available.'
+                : '${kIsWeb ? 'Pawn' : 'Stockfish'} is unavailable on this device.')
+          : ok
+          ? 'Connection OK for ${agentProviderLabel(probe.provider)}.'
+          : 'Connection failed. Check the endpoint and API key.'
+                '${kIsWeb ? ' In the browser, the endpoint must allow cross-origin requests.' : ''}';
     });
+  }
+
+  List<String> _endpointProblems() {
+    if (!_usesApi) return const [];
+    final url = _baseUrl;
+    if (url == null) return const ['Enter an API endpoint.'];
+    if (Uri.tryParse(url)?.path.endsWith('/responses') ?? false) {
+      return const ['Use the Chat Completions endpoint for this preset.'];
+    }
+    return validateBaseUrl(url);
   }
 }

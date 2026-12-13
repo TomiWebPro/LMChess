@@ -561,43 +561,20 @@ void main() {
       (tester) async {
     await _pumpShell(tester, index: 4); // Settings
 
-    var cap = captureSemantics(tester);
-    var pm = parentMap(cap);
     expectSemanticsTreeInvariants(tester);
 
-    // Try to tap New agent button — this pushes a MaterialPageRoute.
     final newAgentBtn = find.text('New agent');
-    if (newAgentBtn.evaluate().isNotEmpty) {
-      await tester.tap(newAgentBtn);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(newAgentBtn);
+    await tester.tap(newAgentBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expectSemanticsTreeInvariants(tester);
 
-      // Form screen should be up. Check invariants.
-      expectSemanticsTreeInvariants(tester);
-
-      // Pop back by tapping the AppBar back area or using Navigator.
-      final formsBack = find.byType(AppBar);
-      if (formsBack.evaluate().isNotEmpty) {
-        // The scaffold's leading back icon may not match Icons.arrow_back;
-        // tap near the left edge of the AppBar to simulate the back gesture.
-        final box = formsBack.evaluate().first.widget as AppBar;
-        if (box.title != null) {
-          // There's an AppBar — try tapping the back chevron.
-          final chevron = find.byIcon(Icons.chevron_left).last;
-          if (chevron.evaluate().isNotEmpty) {
-            await tester.tap(chevron);
-            await tester.pump();
-            await tester.pump(const Duration(milliseconds: 300));
-          } else {
-            // No chevron either — the route won't pop without explicit
-            // interaction. Skip the pop check.
-            expectNoReparenting(pm, parentMap(captureSemantics(tester)));
-          }
-        }
-      }
-
-      expectNoExceptionWithSemanticsDump(tester, 'settings agents dialog');
-    }
+    await tester.tap(find.byType(BackButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expectSemanticsTreeInvariants(tester);
+    expectNoExceptionWithSemanticsDump(tester, 'settings agents dialog');
   });
 
   // -----------------------------------------------------------------------

@@ -28,12 +28,16 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 
 import '../diagnostics/backend_log.dart';
 import 'http_helpers.dart';
 import 'provider.dart';
 import 'tool_schema.dart';
 import 'validation.dart';
+
+/// OpenCode Go endpoint for OpenAI-compatible chat completions.
+const String openCodeGoBaseUrl = 'https://opencode.ai/inference/go/openai/v1';
 
 /// OpenAI + OpenAI-compatible streaming provider.
 class OpenAiProvider extends LlmProvider {
@@ -97,6 +101,10 @@ class OpenAiProvider extends LlmProvider {
 
   Map<String, String> get _headers => jsonHeaders(bearerToken: apiKey);
 
+  bool get _usesOpenCodeGo => _base == openCodeGoBaseUrl;
+
+  late final String _localSession = const Uuid().v4();
+
   @override
   Future<bool> testConnection({
     BackendLog? log,
@@ -112,7 +120,14 @@ class OpenAiProvider extends LlmProvider {
     );
     try {
       final response = await _client
-          .get(Uri.parse('$_base/models'), headers: _headers)
+          .get(
+            Uri.parse(
+              _usesOpenCodeGo
+                  ? 'https://opencode.ai/inference/go/v1/usage'
+                  : '$_base/models',
+            ),
+            headers: _headers,
+          )
           .timeout(const Duration(seconds: 10));
       final ok = response.statusCode == 200;
       if (ok) {
@@ -175,6 +190,7 @@ class OpenAiProvider extends LlmProvider {
       return;
     }
 
+    final officialOpenAi = Uri.tryParse(_base)?.host == 'api.openai.com';
     final body = {
       'model': model,
       'messages': [
@@ -183,8 +199,12 @@ class OpenAiProvider extends LlmProvider {
       ],
       'tools': request.toolsJson ?? [makeChessMoveToolJson],
       'tool_choice': 'auto',
-      'temperature': request.temperature,
-      'max_tokens': request.maxTokens,
+      if (!officialOpenAi || !model.startsWith('gpt-5'))
+        'temperature': request.temperature,
+      if (officialOpenAi)
+        'max_completion_tokens': request.maxTokens
+      else
+        'max_tokens': request.maxTokens,
       if (request.seed != null) 'seed': request.seed,
       'stream': true,
       'stream_options': {'include_usage': true},
@@ -196,6 +216,11 @@ class OpenAiProvider extends LlmProvider {
           http.Request('POST', Uri.parse('$_base/chat/completions'))
             ..headers.addAll(_headers)
             ..body = jsonEncode(body);
+      if (_usesOpenCodeGo) {
+        httpRequest.headers['x-opencode-session'] =
+            'ses_${request.sessionId ?? _localSession}';
+        httpRequest.headers['User-Agent'] = 'LMChess/0.1';
+      }
       response = await _client.send(httpRequest).timeout(timeout);
     } on TimeoutException {
       effectiveLog.warning(

@@ -12,7 +12,7 @@ import 'package:llm_chess_arena/src/variant/interpretation.dart';
 import 'package:llm_chess_arena/src/variant/variant_board.dart';
 import 'package:llm_chess_arena/src/variant/variant_replay.dart';
 
-class _SequenceEvaluator implements PositionEvaluator {
+class _SequenceEvaluator implements RootMoveEvaluator {
   _SequenceEvaluator(this.scores);
   final List<int> scores;
   int calls = 0;
@@ -27,11 +27,12 @@ class _SequenceEvaluator implements PositionEvaluator {
   Future<EvalResult> evaluate(String fenOrVariantJson) async {
     final cp = scores[calls.clamp(0, scores.length - 1)];
     calls++;
-    return EvalResult(
-      scoreCp: cp,
-      source: EngineSources.stockfishUci,
-    );
+    return EvalResult(scoreCp: cp, source: EngineSources.stockfishUci);
   }
+
+  @override
+  Future<EvalResult> evaluateMove(String fen, String uci) async =>
+      fail('A chaotic attempt must not be sent to a standard root search');
 }
 
 class _ThrowingEvaluator implements PositionEvaluator {
@@ -71,8 +72,11 @@ VariantPlyRecord _ply({
     ),
     wasLegal: interpreted.wasLegal,
     standardDetail: interpreted.standardDetail,
-    interpretationKind: kind ??
-        VariantInterpretationKind.fromStrategyId(interpreted.selected.strategyId),
+    interpretationKind:
+        kind ??
+        VariantInterpretationKind.fromStrategyId(
+          interpreted.selected.strategyId,
+        ),
     selected: VariantInterpretationRecord.fromCandidate(interpreted.selected),
     candidates: <VariantInterpretationRecord>[
       for (final candidate in interpreted.candidates)
@@ -103,39 +107,53 @@ VariantGameRecord _game(List<VariantPlyRecord> plies) {
 }
 
 void main() {
-  test('standard chain evaluates before/after and classifies the move', () async {
-    final initial = VariantBoard.fromStandard(Position.initial());
-    const attempt = AttemptedMove(
-      fromSquareName: 'e2',
-      toSquareName: 'e4',
-      phrase: 'Opening',
-    );
-    final interpreted = ChaoticRules.interpret(initial, attempt, seed: 1);
-    final after = interpreted.selected.resultingBoard;
-    final record = _game(<VariantPlyRecord>[
-      _ply(
-        index: 0,
-        before: initial,
-        after: after,
-        attempt: attempt,
-        interpreted: interpreted,
-      ),
-    ]);
+  test(
+    'standard chain evaluates before/after and classifies the move',
+    () async {
+      final initial = VariantBoard.fromStandard(Position.initial());
+      const attempt = AttemptedMove(
+        fromSquareName: 'e2',
+        toSquareName: 'e4',
+        phrase: 'Opening',
+      );
+      final interpreted = ChaoticRules.interpret(initial, attempt, seed: 1);
+      final after = interpreted.selected.resultingBoard;
+      final record = _game(<VariantPlyRecord>[
+        _ply(
+          index: 0,
+          before: initial,
+          after: after,
+          attempt: attempt,
+          interpreted: interpreted,
+        ),
+      ]);
 
-    final evaluator = _SequenceEvaluator(<int>[20, 50]);
-    final report = await VariantReviewService(evaluator: evaluator)
-        .reviewGame(record);
+      final evaluator = _SequenceEvaluator(<int>[20, 50]);
+      final report = await VariantReviewService(evaluator: evaluator)
+          .reviewGame(record);
 
-    expect(evaluator.calls, 2);
-    expect(report.moves, hasLength(1));
-    final move = report.moves.single;
-    expect(move.beforeCp, 20);
-    expect(move.afterCp, 50);
-    expect(move.lossCp, -30);
-    expect(move.improvement, isTrue);
-    expect(move.assessment.quality, MoveQuality.best);
-    expect(report.source, 'stockfish-uci');
-  });
+      expect(evaluator.calls, 2);
+      expect(report.moves, hasLength(1));
+      final move = report.moves.single;
+      expect(move.beforeCp, 20);
+      expect(move.afterCp, 50);
+      expect(move.lossCp, -30);
+      expect(move.improvement, isTrue);
+      expect(move.assessment.quality, MoveQuality.excellent);
+      expect(report.source, 'stockfish-uci');
+
+      final estimated = await VariantReviewService(
+        evaluator: HeuristicEvaluator(),
+      ).reviewGame(record);
+      expect(estimated.source, 'variant-heuristic');
+      expect(estimated.moves.single.afterCp, isNotNull);
+      expect(
+        estimated.moves.single.assessment.quality,
+        MoveQuality.unsupported,
+      );
+      expect(estimated.whiteAccuracy, isNull);
+    },
+  );
 
   test('an illegal decisive interpretation is super brilliant', () async {
     final initial = VariantBoard.fromStandard(Position.initial());
@@ -202,6 +220,15 @@ void main() {
     expect(move.afterScore.source, 'variant-rule');
     expect(move.assessment.quality, MoveQuality.superBrilliant);
     expect(move.assessment.tags, contains('terminal-win'));
+
+    final estimated = await VariantReviewService(
+      evaluator: HeuristicEvaluator(),
+    ).reviewGame(record);
+    expect(
+      estimated.moves.single.assessment.quality,
+      MoveQuality.superBrilliant,
+    );
+    expect(estimated.whiteAccuracy, isNull);
   });
 
   test('multi-king boards aggregate all royal projections', () async {
@@ -232,13 +259,39 @@ void main() {
 
   test('engine failure falls back to the variant heuristic honestly', () async {
     final board = VariantBoard.fromStandard(Position.initial());
-    final score = await VariantReviewService(
-      evaluator: _ThrowingEvaluator(),
-    ).evaluateBoard(board);
+    final score = await VariantReviewService(evaluator: _ThrowingEvaluator())
+        .evaluateBoard(board);
 
     expect(score.source, 'variant-heuristic');
     expect(score.supported, isTrue);
     expect(score.fallbackReason, isNotNull);
     expect(score.scoreCp, isNotNull);
   });
+
+  test(
+    'a standard-illegal royal projection stays in the variant evaluator',
+    () async {
+      final board = VariantBoard(
+        squares: {
+          Square.fromName('e1'): const VariantPiece(
+            id: 'wk',
+            type: PieceType.king,
+            color: PieceColor.white,
+          ),
+          Square.fromName('e2'): const VariantPiece(
+            id: 'bk',
+            type: PieceType.king,
+            color: PieceColor.black,
+          ),
+        },
+      );
+      final evaluator = _SequenceEvaluator(<int>[42]);
+      final score = await VariantReviewService(evaluator: evaluator)
+          .evaluateBoard(board);
+
+      expect(evaluator.calls, 0);
+      expect(score.source, 'variant-heuristic');
+      expect(score.scoreCp, isNotNull);
+    },
+  );
 }

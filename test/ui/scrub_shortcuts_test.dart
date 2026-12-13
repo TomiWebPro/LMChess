@@ -154,8 +154,9 @@ Future<void> _settle(WidgetTester tester) async {
 /// header) only exists once the controller stops changing.
 Future<void> _switchTab(WidgetTester tester, String tab) async {
   await tester.tap(find.text(tab).first);
-  final controller =
-      DefaultTabController.of(tester.element(find.byType(TabBar)));
+  final tabBar = find.byType(TabBar);
+  final controller = tester.widget<TabBar>(tabBar).controller ??
+      DefaultTabController.of(tester.element(tabBar));
   for (var i = 0; i < 20 && controller.indexIsChanging; i++) {
     await tester.pump(const Duration(milliseconds: 300));
   }
@@ -375,8 +376,9 @@ Finder _watchStartControl() => find.text('Start');
 /// header) only exists once the controller stops changing.
 Future<void> _selectWatchTab(WidgetTester tester, String name) async {
   await tester.tap(find.text(name).first);
-  final controller =
-      DefaultTabController.of(tester.element(find.byType(TabBar)));
+  final tabBar = find.byType(TabBar);
+  final controller = tester.widget<TabBar>(tabBar).controller ??
+      DefaultTabController.of(tester.element(tabBar));
   for (var i = 0; i < 20 && controller.indexIsChanging; i++) {
     await tester.pump(const Duration(milliseconds: 300));
   }

@@ -56,9 +56,8 @@
 ///   expected-points-loss cut points at `0.01 / 0.045 / 0.08 / 0.12 /
 ///   0.22` (`classification/pointLoss.ts`). The local contract
 ///   (`quality.dart`) is authoritative instead: per-move tiers come from
-///   [classify], whose mover-relative `lossCp` thresholds and
-///   king-capture mechanics (`superBrilliant` / `superBlunder`,
-///   `exposesOwnKing`) model the chaotic variant upstream never sees.
+///   [classify], using mover-relative `lossCp` thresholds. The variant
+///   review applies its own rules for large swings after an invalid AI attempt.
 ///   The upstream cut points are recorded in `wintrchess_notes.md` for
 ///   calibration reference only.
 /// * **Brilliant / critical heuristics** (`brilliant.ts`, `critical.ts`).
@@ -90,7 +89,7 @@
 /// anywhere Flutter runs (including Web, where `dart:io` engines cannot).
 library;
 
-import 'dart:math' show exp;
+import 'dart:math' show exp, max, min;
 
 import 'engine_adapter.dart';
 import 'quality.dart';
@@ -182,6 +181,9 @@ class ReviewMoveInput {
   /// Position after the move: standard FEN or variant JSON.
   final String fenAfterOrVariantJson;
 
+  /// Played move in UCI, when recorded for a standard game.
+  final String? playedUci;
+
   /// True when White made this move (drives score normalization).
   final bool moverIsWhite;
 
@@ -204,6 +206,7 @@ class ReviewMoveInput {
   const ReviewMoveInput({
     required this.fenBefore,
     required this.fenAfterOrVariantJson,
+    this.playedUci,
     required this.moverIsWhite,
     this.wasIllegalAttempt = false,
     this.isKingCapture = false,
@@ -216,6 +219,7 @@ class ReviewMoveInput {
   Map<String, Object?> toJson() => <String, Object?>{
     'fenBefore': fenBefore,
     'fenAfterOrVariantJson': fenAfterOrVariantJson,
+    if (playedUci != null) 'playedUci': playedUci,
     'moverIsWhite': moverIsWhite,
     'wasIllegalAttempt': wasIllegalAttempt,
     'isKingCapture': isKingCapture,
@@ -251,6 +255,9 @@ class ReviewedMove {
   /// White-relative after-score; null when unsupported.
   final int? afterCp;
 
+  /// Preferred move from the search before this ply.
+  final String? bestMoveUci;
+
   /// Evaluator source tags (see [EngineSources]), echoed for honesty.
   final String beforeSource;
 
@@ -283,6 +290,7 @@ class ReviewedMove {
     this.annotations = const <String>[],
     this.beforeCp,
     this.afterCp,
+    this.bestMoveUci,
     required this.beforeSource,
     required this.afterSource,
     required this.supported,
@@ -301,6 +309,7 @@ class ReviewedMove {
     'annotations': annotations,
     'beforeCp': beforeCp,
     'afterCp': afterCp,
+    if (bestMoveUci != null) 'bestMoveUci': bestMoveUci,
     'beforeSource': beforeSource,
     'afterSource': afterSource,
     'supported': supported,
@@ -457,27 +466,60 @@ class WintrReviewService {
   Future<ReviewedMove> _reviewMove(int index, ReviewMoveInput move) async {
     EvalResult before;
     EvalResult after;
+    final engine = evaluator;
+    final played = move.playedUci;
+    final compareAtRoot = engine is RootMoveEvaluator && played != null;
     try {
-      before = await evaluator.evaluate(move.fenBefore);
-      after = await evaluator.evaluate(move.fenAfterOrVariantJson);
+      before = await engine.evaluate(move.fenBefore);
+      if (compareAtRoot) {
+        after = before.bestMoveUci == played
+            ? before
+            : await engine.evaluateMove(move.fenBefore, played);
+      } else {
+        after = await engine.evaluate(move.fenAfterOrVariantJson);
+      }
     } on Object {
       return _unsupportedMove(index, move);
     }
+    final estimatesOnly =
+        before.source == EngineSources.heuristic ||
+        after.source == EngineSources.heuristic;
     final supported =
+        !estimatesOnly &&
         before.supported &&
         after.supported &&
         before.scoreCp != null &&
-        after.scoreCp != null;
+        after.scoreCp != null &&
+        (!compareAtRoot ||
+            (before.bestMoveUci != null && after.bestMoveUci == played));
+    final afterCp = after.scoreCp;
+    final beforeCp = before.scoreCp;
+    // Independent searches can disagree slightly. A forced move cannot
+    // improve on the position's best achievable outcome.
+    final gradeCp = compareAtRoot && beforeCp != null && afterCp != null
+        ? (move.moverIsWhite ? min(beforeCp, afterCp) : max(beforeCp, afterCp))
+        : afterCp;
 
-    final assessment = classify(
-      beforeCp: before.scoreCp,
-      afterCp: after.scoreCp,
-      moverIsWhite: move.moverIsWhite,
-      wasIllegalAttempt: move.wasIllegalAttempt,
-      isKingCapture: move.isKingCapture,
-      supported: supported,
-      exposesOwnKing: move.exposesOwnKing,
-    );
+    final assessment = estimatesOnly
+        ? const QualityAssessment(
+            quality: MoveQuality.unsupported,
+            lossCp: null,
+            rationale:
+                'Position estimate only. Move grades require an engine search.',
+            supported: false,
+          )
+        : classify(
+            beforeCp: before.scoreCp,
+            afterCp: gradeCp,
+            moverIsWhite: move.moverIsWhite,
+            wasIllegalAttempt: move.wasIllegalAttempt,
+            isKingCapture: move.isKingCapture,
+            supported: supported,
+            exposesOwnKing: move.exposesOwnKing,
+            matchedBestMove: compareAtRoot
+                ? before.bestMoveUci == played
+                : null,
+          );
 
     double? winBefore;
     double? winAfter;
@@ -485,7 +527,7 @@ class WintrReviewService {
     double? accuracy;
     if (supported) {
       final beforeCp = before.scoreCp!;
-      final afterCp = after.scoreCp!;
+      final afterCp = gradeCp!;
       final moverBefore = move.moverIsWhite ? beforeCp : -beforeCp;
       final moverAfter = move.moverIsWhite ? afterCp : -afterCp;
       winBefore = whiteExpectedScore(moverBefore);
@@ -505,6 +547,7 @@ class WintrReviewService {
       annotations: List<String>.of(move.annotations),
       beforeCp: before.scoreCp,
       afterCp: after.scoreCp,
+      bestMoveUci: before.bestMoveUci,
       beforeSource: before.source,
       afterSource: after.source,
       supported: supported,
@@ -550,12 +593,12 @@ class WintrReviewService {
   /// (negative loss) compete with blunders; unsupported moves (null
   /// loss) never qualify.
   List<KeyMoment> _keyMoments(List<ReviewedMove> reviewed) {
-    final candidates =
-        reviewed.where((m) => m.assessment.lossCp != null).toList();
+    final candidates = reviewed
+        .where((m) => (m.assessment.lossCp ?? 0) != 0)
+        .toList();
     candidates.sort(
-      (a, b) => a.assessment.lossCp!.abs().compareTo(
-        b.assessment.lossCp!.abs(),
-      ),
+      (a, b) =>
+          a.assessment.lossCp!.abs().compareTo(b.assessment.lossCp!.abs()),
     );
     final top = candidates.reversed.take(3).toList();
     top.sort((a, b) => a.moveIndex.compareTo(b.moveIndex));

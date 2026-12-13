@@ -323,7 +323,7 @@ Future<void> downloadFile(Uri uri, File dest) async {
 
 /// Lists archive members (`stockfish/...` entries).
 Future<List<String>> listMembers(File archive) async {
-  if (archive.path.endsWith('.zip')) {
+  if (!Platform.isWindows && archive.path.endsWith('.zip')) {
     final result = await Process.run('unzip', <String>['-l', archive.path]);
     if (result.exitCode != 0) {
       throw StateError('unzip -l failed: ${result.stderr}');
@@ -340,9 +340,10 @@ Future<List<String>> listMembers(File archive) async {
     }
     return names;
   }
-  final result = await Process.run('tar', <String>['-tzf', archive.path]);
+  // Windows ships bsdtar, which detects both ZIP and compressed tar archives.
+  final result = await Process.run('tar', <String>['-tf', archive.path]);
   if (result.exitCode != 0) {
-    throw StateError('tar -tzf failed: ${result.stderr}');
+    throw StateError('tar -tf failed: ${result.stderr}');
   }
   return (result.stdout as String)
       .split('\n')
@@ -371,10 +372,11 @@ String? pickBinaryMember(List<String> names) {
 
 /// Streams one archive [member] into [dest] via `tar`/`unzip`.
 Future<void> extractMember(File archive, String member, File dest) async {
-  final exe = archive.path.endsWith('.zip') ? 'unzip' : 'tar';
-  final args = archive.path.endsWith('.zip')
+  final useUnzip = !Platform.isWindows && archive.path.endsWith('.zip');
+  final exe = useUnzip ? 'unzip' : 'tar';
+  final args = useUnzip
       ? <String>['-p', archive.path, member]
-      : <String>['-xzOf', archive.path, member];
+      : <String>['-xOf', archive.path, member];
   final process = await Process.start(exe, args);
   final sink = dest.openWrite();
   var pipeFailed = false;
@@ -867,8 +869,8 @@ Future<bool> _toolAvailable(String tool) async {
 /// absence only downgrades the type check to a warning).
 Future<List<String>> preflightTools(List<PlatformAsset> selected) async {
   final required = <_ToolRequirement>[
-    const _ToolRequirement('tar', 'to read/extract .tar.gz release assets'),
-    if (selected.any((p) => p.asset.endsWith('.zip')))
+    const _ToolRequirement('tar', 'to read/extract release archives'),
+    if (!Platform.isWindows && selected.any((p) => p.asset.endsWith('.zip')))
       const _ToolRequirement('unzip', 'to read/extract .zip release assets'),
     if (!Platform.isWindows)
       const _ToolRequirement('chmod', 'to mark binaries executable'),

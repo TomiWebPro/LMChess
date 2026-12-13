@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../theme/registry.dart';
+import '../../review/quality.dart' show qualityDisplayName;
 import '../../review/variant_review.dart';
 import '../../variant/variant_replay.dart';
 import '../backend_bridge.dart';
@@ -436,10 +437,7 @@ class _VariantReplayScreenState extends ConsumerState<VariantReplayScreen> {
               const SizedBox(height: 8),
               const LinearProgressIndicator(),
               const SizedBox(height: 4),
-              Text(
-                'Evaluating projected positions…',
-                style: theme.textTheme.bodySmall,
-              ),
+              Text('Evaluating moves…', style: theme.textTheme.bodySmall),
             ],
             if (_reviewError != null) ...<Widget>[
               const SizedBox(height: 6),
@@ -456,25 +454,6 @@ class _VariantReplayScreenState extends ConsumerState<VariantReplayScreen> {
                 'Source: ${report.source}',
                 style: theme.textTheme.bodySmall,
               ),
-              if (report.source == 'variant-heuristic' ||
-                  report.source == 'heuristic')
-                Text(
-                  'Heuristic review — not Stockfish output.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
-                )
-              else if (report.source == 'variant-rule')
-                Text(
-                  'Terminal positions scored by variant rules (no engine call).',
-                  style: theme.textTheme.bodySmall,
-                )
-              else if (report.source == 'mixed')
-                Text(
-                  'Mixed sources: Stockfish projections plus variant '
-                  'rules/heuristics (see per-ply source).',
-                  style: theme.textTheme.bodySmall,
-                ),
               const SizedBox(height: 4),
               Wrap(
                 spacing: 8,
@@ -519,18 +498,14 @@ class _VariantReplayScreenState extends ConsumerState<VariantReplayScreen> {
                   ),
                   title: Text(
                     '${i + 1}. ${_record.plies[i].attempt.uci} · '
-                    '${report.moves[i].assessment.quality.name}',
+                    '${qualityDisplayName(report.moves[i].assessment.quality)}',
                   ),
                   subtitle: Text(_reviewSubtitle(report.moves[i])),
                   onTap: () => _seek(i + 1),
                 ),
             ] else if (!_reviewLoading) ...<Widget>[
               const SizedBox(height: 4),
-              Text(
-                'Replay works without an engine. Analyze evaluates each ply '
-                '(before vs after) from the mover\'s perspective.',
-                style: theme.textTheme.bodySmall,
-              ),
+              Text('No analysis yet', style: theme.textTheme.bodySmall),
             ],
           ],
         ),
@@ -616,40 +591,26 @@ class _VariantReplayScreenState extends ConsumerState<VariantReplayScreen> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '${selected.strategyId} · ${ply.interpretationKind.name}',
+                    selected.title,
                     style: theme.textTheme.titleSmall,
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 4),
-            Text(selected.title, style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 2),
-            Text(selected.description, style: theme.textTheme.bodySmall),
-            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 4,
               children: <Widget>[
                 StatChip(
-                  label: 'Selection heuristic',
-                  value: '${selected.selectionScoreCp} cp',
-                  icon: Icons.calculate_outlined,
-                ),
-                StatChip(
                   label: 'Standard',
                   value: ply.wasLegal ? 'legal' : 'interpreted',
                   icon: Icons.rule_outlined,
                 ),
-                StatChip(
-                  label: 'Policy',
-                  value: ply.policy,
-                  icon: Icons.tune_outlined,
-                ),
                 if (r != null)
                   StatChip(
                     label: 'Review',
-                    value: r.assessment.quality.name,
+                    value: qualityDisplayName(r.assessment.quality),
                     icon: Icons.analytics_outlined,
                   ),
                 if (r != null)
@@ -667,20 +628,9 @@ class _VariantReplayScreenState extends ConsumerState<VariantReplayScreen> {
                 '(${r.afterScore.source})',
                 style: theme.textTheme.bodySmall,
               ),
-              Text(r.assessment.rationale, style: theme.textTheme.bodySmall),
-              if (r.assessment.tags.isNotEmpty)
-                Text(
-                  'Tags: ${r.assessment.tags.join(', ')}',
-                  style: theme.textTheme.bodySmall,
-                ),
-              if (r.annotations.isNotEmpty)
-                Text(
-                  'Projection: ${r.annotations.join('; ')}',
-                  style: theme.textTheme.bodySmall,
-                ),
               if (r.lowConfidence)
                 Text(
-                  'Low-confidence evaluation (${r.afterScore.source}).',
+                  'Estimated evaluation',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.error,
                   ),

@@ -20,7 +20,7 @@
 /// re-renders when a game flushes or a review finishes. Agent/mode
 /// dropdowns filter the turn rows and the metrics table; game-count
 /// aggregates live in the metrics table. The grid is responsive
-/// (2 cols >= 700px, else 1); empty data shows a wiring-point empty state
+/// (one, two or four columns); empty data shows a wiring-point empty state
 /// instead of fabricated charts.
 library;
 
@@ -34,12 +34,15 @@ import '../../stats/event_log.dart';
 import '../../stats/metrics.dart';
 import '../backend_bridge.dart';
 import '../ui_models.dart';
-import '../widgets/boards.dart';
+import '../widgets/boards.dart' show qualityColorFor;
 
 /// Statistics dashboards with real filters and tap-to-inspect notes.
 class StatsScreen extends ConsumerStatefulWidget {
   /// Creates the stats screen.
-  const StatsScreen({super.key});
+  const StatsScreen({super.key, this.onOpenGame});
+
+  /// Opens the game room from the empty stats view.
+  final VoidCallback? onOpenGame;
 
   @override
   ConsumerState<StatsScreen> createState() => _StatsScreenState();
@@ -115,61 +118,67 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
         final hasData = all.isNotEmpty || marks.isNotEmpty;
         return SingleChildScrollView(
           padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              _buildFilters(all, turns.length, nameOf),
-              const SizedBox(height: 12),
-              if (!hasData)
-                _buildEmptyState()
-              else ...<Widget>[
-                _buildMetricsCard(filtered, nameOf),
-                const SizedBox(height: 12),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final w = constraints.maxWidth.isFinite
-                        ? constraints.maxWidth
-                        : 800;
-                    final targetCols = w >= 700 ? 2 : 1;
-                    return DebouncedBreakpoint<int>(
-                      target: targetCols,
-                      builder: (context, cols) {
-                        return GridView.count(
-                          crossAxisCount: cols,
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          mainAxisSpacing: 12,
-                          crossAxisSpacing: 12,
-                          mainAxisExtent: 280,
-                          children: <Widget>[
-                            _chartCard(
-                              'Outcomes',
-                              _outcomeNote,
-                              _buildOutcomePie(results),
-                            ),
-                            _chartCard(
-                              'Error categories',
-                              _errorNote,
-                              _buildErrorBar(turns, nameOf),
-                            ),
-                            _chartCard(
-                              'Latency histogram (ms)',
-                              _latencyNote,
-                              _buildLatencyBar(latencies),
-                            ),
-                            _chartCard(
-                              'Quality distribution',
-                              _qualityNote,
-                              _buildQualityBar(marks),
-                            ),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1240),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildFilters(all, turns.length, nameOf),
+                  const SizedBox(height: 12),
+                  if (!hasData)
+                    _buildEmptyState()
+                  else ...[
+                    _buildMetricsCard(filtered, nameOf),
+                    const SizedBox(height: 12),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        const gap = 12.0;
+                        final width = constraints.maxWidth;
+                        final columns = width >= 1160
+                            ? 4
+                            : width >= 600
+                            ? 2
+                            : 1;
+                        final cardWidth =
+                            (width - gap * (columns - 1)) / columns;
+                        final cards = [
+                          _chartCard(
+                            'Outcomes',
+                            _outcomeNote,
+                            _buildOutcomePie(results),
+                          ),
+                          _chartCard(
+                            'Error categories',
+                            _errorNote,
+                            _buildErrorBar(turns, nameOf),
+                          ),
+                          _chartCard(
+                            'Latency histogram (ms)',
+                            _latencyNote,
+                            _buildLatencyBar(latencies),
+                          ),
+                          _chartCard(
+                            'Quality distribution',
+                            _qualityNote,
+                            _buildQualityBar(marks),
+                          ),
+                        ];
+                        return Wrap(
+                          spacing: gap,
+                          runSpacing: gap,
+                          children: [
+                            for (final card in cards)
+                              SizedBox(width: cardWidth, child: card),
                           ],
                         );
                       },
-                    );
-                  },
-                ),
-              ],
-            ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         );
       },
@@ -196,11 +205,17 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Run a watch match, play a game, or start an arena '
-              'tournament — stats fill in here as games finish (turns, '
-              'errors, latency and per-agent aggregates). Then run the '
-              'review screen to fill the quality distribution.',
+              'Finish a game or tournament to see results and agent performance. '
+              'Review a game to add move quality data.',
             ),
+            if (widget.onOpenGame != null) ...[
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: widget.onOpenGame,
+                icon: const Icon(Icons.grid_view_rounded),
+                label: const Text('Open game room'),
+              ),
+            ],
           ],
         ),
       ),
@@ -215,14 +230,13 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
   ) {
     final agentIds = <String>{
       for (final r in all)
-        if (r.payloadJson['agentId'] is String) r.payloadJson['agentId']! as String,
-    }.toList()
-      ..sort();
+        if (r.payloadJson['agentId'] is String)
+          r.payloadJson['agentId']! as String,
+    }.toList()..sort();
     final modes = <String>{
       for (final r in all)
         if (r.payloadJson['mode'] is String) r.payloadJson['mode']! as String,
-    }.toList()
-      ..sort();
+    }.toList()..sort();
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -230,20 +244,19 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
       children: <Widget>[
         DropdownMenu<String?>(
           key: ValueKey<String>('agent-${_agentId ?? 'all'}'),
+          width: 196,
           label: const Text('Agent'),
           initialSelection: _agentId,
           onSelected: (v) => setState(() => _agentId = v),
           dropdownMenuEntries: <DropdownMenuEntry<String?>>[
             const DropdownMenuEntry(value: null, label: 'All agents'),
             for (final id in agentIds)
-              DropdownMenuEntry(
-                value: id,
-                label: nameOf(id),
-              ),
+              DropdownMenuEntry(value: id, label: nameOf(id)),
           ],
         ),
         DropdownMenu<String?>(
           key: ValueKey<String>('mode-${_mode ?? 'all'}'),
+          width: 164,
           label: const Text('Variant'),
           initialSelection: _mode,
           onSelected: (v) => setState(() => _mode = v),
@@ -303,86 +316,96 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
               // the header and every row align by construction. (DataTable
               // right-aligns numeric cells but not their headers, which
               // rendered every value shifted right of its header.)
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Table(
-                  defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                  border: TableBorder(
-                    horizontalInside: BorderSide(
-                      color: theme.dividerColor,
-                      width: 1,
-                    ),
-                  ),
-                  columnWidths: const <int, TableColumnWidth>{
-                    0: IntrinsicColumnWidth(),
-                    1: FixedColumnWidth(48),
-                    2: FixedColumnWidth(56),
-                    3: FixedColumnWidth(64),
-                    4: FixedColumnWidth(64),
-                    5: FixedColumnWidth(64),
-                    6: FixedColumnWidth(68),
-                    7: FixedColumnWidth(76),
-                  },
-                  children: <TableRow>[
-                    TableRow(
-                      children: <Widget>[
-                        _metricsHeaderCell(theme, 'Agent', TextAlign.left),
-                        _metricsHeaderCell(theme, 'Turns', TextAlign.right),
-                        _metricsHeaderCell(theme, 'Legal', TextAlign.right),
-                        _metricsHeaderCell(theme, 'Fallback', TextAlign.right),
-                        _metricsHeaderCell(theme, 'Avg ms', TextAlign.right),
-                        _metricsHeaderCell(theme, 'p95 ms', TextAlign.right),
-                        _metricsHeaderCell(theme, 'W-L-D', TextAlign.right),
-                        _metricsHeaderCell(theme, 'Est. cost', TextAlign.left),
+              LayoutBuilder(
+                builder: (context, region) => SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(
+                    width: math.max(region.maxWidth, 580.0),
+                    child: Table(
+                      defaultVerticalAlignment:
+                          TableCellVerticalAlignment.middle,
+                      border: TableBorder(
+                        horizontalInside: BorderSide(
+                          color: theme.dividerColor,
+                          width: 1,
+                        ),
+                      ),
+                      columnWidths: const <int, TableColumnWidth>{
+                        0: FlexColumnWidth(2),
+                      },
+                      children: <TableRow>[
+                        TableRow(
+                          children: <Widget>[
+                            _metricsHeaderCell(theme, 'Agent', TextAlign.left),
+                            _metricsHeaderCell(theme, 'Turns', TextAlign.right),
+                            _metricsHeaderCell(theme, 'Legal', TextAlign.right),
+                            _metricsHeaderCell(
+                              theme,
+                              'Fallback',
+                              TextAlign.right,
+                            ),
+                            _metricsHeaderCell(
+                              theme,
+                              'Avg ms',
+                              TextAlign.right,
+                            ),
+                            _metricsHeaderCell(
+                              theme,
+                              'p95 ms',
+                              TextAlign.right,
+                            ),
+                            _metricsHeaderCell(theme, 'W-L-D', TextAlign.right),
+                            _metricsHeaderCell(
+                              theme,
+                              'Est. cost',
+                              TextAlign.left,
+                            ),
+                          ],
+                        ),
+                        for (final row in rows)
+                          TableRow(
+                            children: <Widget>[
+                              _metricsCell(
+                                theme,
+                                nameOf(row.key),
+                                TextAlign.left,
+                              ),
+                              _metricsNumericCell(theme, '${row.value.turns}'),
+                              _metricsNumericCell(
+                                theme,
+                                _percent(row.value.legalRate),
+                              ),
+                              _metricsNumericCell(
+                                theme,
+                                _percent(row.value.fallbackRate),
+                              ),
+                              _metricsNumericCell(
+                                theme,
+                                row.value.avgLatencyMs.toStringAsFixed(0),
+                              ),
+                              _metricsNumericCell(
+                                theme,
+                                row.value.p95.toStringAsFixed(0),
+                              ),
+                              _metricsNumericCell(
+                                theme,
+                                '${row.value.wins}-${row.value.losses}-'
+                                '${row.value.draws}',
+                              ),
+                              _metricsCell(
+                                theme,
+                                row.value.pricingKnown
+                                    ? '\$${row.value.estCostUsd.toStringAsFixed(4)}'
+                                    : 'n/a',
+                                TextAlign.left,
+                              ),
+                            ],
+                          ),
                       ],
                     ),
-                    for (final row in rows)
-                      TableRow(
-                        children: <Widget>[
-                          _metricsCell(theme, nameOf(row.key), TextAlign.left),
-                          _metricsNumericCell(theme, '${row.value.turns}'),
-                          _metricsNumericCell(
-                            theme,
-                            _percent(row.value.legalRate),
-                          ),
-                          _metricsNumericCell(
-                            theme,
-                            _percent(row.value.fallbackRate),
-                          ),
-                          _metricsNumericCell(
-                            theme,
-                            row.value.avgLatencyMs.toStringAsFixed(0),
-                          ),
-                          _metricsNumericCell(
-                            theme,
-                            row.value.p95.toStringAsFixed(0),
-                          ),
-                          _metricsNumericCell(
-                            theme,
-                            '${row.value.wins}-${row.value.losses}-'
-                            '${row.value.draws}',
-                          ),
-                          _metricsCell(
-                            theme,
-                            row.value.pricingKnown
-                                ? '\$${row.value.estCostUsd.toStringAsFixed(4)}'
-                                : 'n/a',
-                            TextAlign.left,
-                          ),
-                        ],
-                      ),
-                  ],
+                  ),
                 ),
               ),
-            const SizedBox(height: 4),
-            Text(
-              'Rates are per-turn flags (see AgentMetrics docs); result '
-              'markers count one row per seat — both seats appear without '
-              'an agent filter.',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
           ],
         ),
       ),
@@ -433,13 +456,8 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(title, style: theme.textTheme.titleSmall),
-            SizedBox(
-              height: 200,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: chart,
-              ),
-            ),
+            const SizedBox(height: 8),
+            SizedBox(height: 144, width: double.infinity, child: chart),
             const SizedBox(height: 6),
             Text(
               note,
@@ -457,13 +475,15 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
 
   /// Outcome pie over `result` markers (`win`/`loss`/`draw`).
   Widget _buildOutcomePie(List<GameEventRecord> results) {
+    const radius = 40.0;
     final cs = Theme.of(context).colorScheme;
-    final wins =
-        results.where((r) => r.payloadJson['result'] == 'win').length;
-    final draws =
-        results.where((r) => r.payloadJson['result'] == 'draw').length;
-    final losses =
-        results.where((r) => r.payloadJson['result'] == 'loss').length;
+    final wins = results.where((r) => r.payloadJson['result'] == 'win').length;
+    final draws = results
+        .where((r) => r.payloadJson['result'] == 'draw')
+        .length;
+    final losses = results
+        .where((r) => r.payloadJson['result'] == 'loss')
+        .length;
     final total = wins + draws + losses;
     if (total == 0) {
       return const Center(child: Text('No finished games to chart.'));
@@ -473,37 +493,28 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
         value: wins.toDouble(),
         title: 'W $wins',
         color: cs.primary,
-        radius: 40,
-        titleStyle: TextStyle(
-          color: cs.onPrimary,
-          fontWeight: FontWeight.w700,
-        ),
+        radius: radius,
+        titleStyle: TextStyle(color: cs.onPrimary, fontWeight: FontWeight.w700),
       ),
       PieChartSectionData(
         value: draws.toDouble(),
         title: 'D $draws',
         color: cs.outline,
-        radius: 40,
-        titleStyle: TextStyle(
-          color: cs.surface,
-          fontWeight: FontWeight.w700,
-        ),
+        radius: radius,
+        titleStyle: TextStyle(color: cs.surface, fontWeight: FontWeight.w700),
       ),
       PieChartSectionData(
         value: losses.toDouble(),
         title: 'L $losses',
         color: cs.error,
-        radius: 40,
-        titleStyle: TextStyle(
-          color: cs.onError,
-          fontWeight: FontWeight.w700,
-        ),
+        radius: radius,
+        titleStyle: TextStyle(color: cs.onError, fontWeight: FontWeight.w700),
       ),
     ];
     return PieChart(
       PieChartData(
         sectionsSpace: 2,
-        centerSpaceRadius: 24,
+        centerSpaceRadius: radius * 0.6,
         sections: sections,
         pieTouchData: PieTouchData(
           enabled: true,
@@ -514,7 +525,8 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
             const names = <String>['wins', 'draws', 'losses'];
             setState(() {
               final c = <int>[wins, draws, losses][i];
-              _outcomeNote = '${names[i]}: $c of $total seat results '
+              _outcomeNote =
+                  '${names[i]}: $c of $total seat results '
                   '(${(c * 100 / total).toStringAsFixed(0)}%).';
             });
           },
@@ -545,7 +557,7 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     // renders as overlapping text. A "nice" step ≤ max/5 keeps every tick
     // a clean multiple and the tallest bar near the top.
     final maxValue = values.fold<double>(0, math.max);
-    final step = _niceStep(maxValue / 5);
+    final step = math.max(1.0, _niceStep(maxValue / 5));
     final ticks = (maxValue / step).ceil();
     final maxY = step * (ticks <= 0 ? 1 : ticks);
     return BarChart(
@@ -593,7 +605,11 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
             ),
           ),
         ),
-        gridData: FlGridData(show: true, horizontalInterval: step),
+        gridData: FlGridData(
+          show: true,
+          drawVerticalLine: false,
+          horizontalInterval: step,
+        ),
         borderData: FlBorderData(show: false),
         barGroups: <BarChartGroupData>[
           for (var i = 0; i < values.length; i++)
@@ -621,18 +637,19 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
   /// whole-looking numbers (0/25/50/… or 0/20/40/…) with at most ~6 ticks.
   double _niceStep(double v) {
     if (v <= 0 || !v.isFinite) return 1;
-    final magnitude =
-        math.pow(10, (math.log(v) / math.ln10).floor()).toDouble();
+    final magnitude = math
+        .pow(10, (math.log(v) / math.ln10).floor())
+        .toDouble();
     final n = v / magnitude;
     final nice = n <= 1
         ? 1.0
         : n <= 2
-            ? 2.0
-            : n <= 2.5
-                ? 2.5
-                : n <= 5
-                    ? 5.0
-                    : 10.0;
+        ? 2.0
+        : n <= 2.5
+        ? 2.5
+        : n <= 5
+        ? 5.0
+        : 10.0;
     return nice * magnitude;
   }
 
@@ -649,14 +666,16 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     return _barShell(
       values: counts,
       labels: cats,
-      colorFor: (i) =>
-          i == 0 ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.error,
+      colorFor: (i) => i == 0
+          ? Theme.of(context).colorScheme.primary
+          : Theme.of(context).colorScheme.error,
       onTap: (i) => setState(() {
         final examples = turns.where((r) => statsErrorCategory(r) == cats[i]);
         final example = examples.isEmpty ? null : examples.first;
         final id = example?.payloadJson['agentId'];
         final who = id is String ? nameOf(id) : '—';
-        _errorNote = '${cats[i]}: ${counts[i].toInt()} turns'
+        _errorNote =
+            '${cats[i]}: ${counts[i].toInt()} turns'
             '${example == null ? '.' : ' (e.g. $who · ${example.gameId}).'}';
       }),
     );
@@ -677,7 +696,8 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
       labels: labels,
       colorFor: (_) => Theme.of(context).colorScheme.tertiary,
       onTap: (i) => setState(() {
-        _latencyNote = '${labels[i]} ms: ${counts[i].toInt()} '
+        _latencyNote =
+            '${labels[i]} ms: ${counts[i].toInt()} '
             'turn${counts[i] == 1 ? '' : 's'} of ${latencies.length} '
             'sampled.';
       }),
@@ -711,7 +731,8 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
         brightness: Theme.of(context).brightness,
       ).withValues(alpha: 0.85),
       onTap: (i) => setState(() {
-        _qualityNote = '${markOrder[i]}: ${counts[i].toInt()} plies of '
+        _qualityNote =
+            '${markOrder[i]}: ${counts[i].toInt()} plies of '
             '${marks.length} reviewed (filters do not apply here).';
       }),
     );

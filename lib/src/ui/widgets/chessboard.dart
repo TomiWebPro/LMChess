@@ -1,22 +1,19 @@
 /// [Chessboard]: the custom 8×8 board widget for standard and variant games.
 ///
 /// Rendering strategy: a `LayoutBuilder`-driven square area (responsive —
-/// it fills the incoming width, clamped by height when bounded, with a 320px
-/// fallback for unbounded constraints such as scroll views) containing 64
+/// it fills the tighter bounded dimension, with a 320px fallback when
+/// neither dimension is bounded) containing 64
 /// absolutely-positioned cells. Each cell is a `GestureDetector` + layered
 /// `Container`s for the square color, state overlays, legal-move hints,
 /// coordinate labels, variant badges and the piece glyph.
 ///
-/// Move animation: every square wraps its piece in an [AnimatedSwitcher]
-/// keyed by the cell content, so arrivals scale/fade in over 160ms. (An
-/// [AnimatedPositioned]-based sliding layer is a drop-in alternative once the
-/// engine streams explicit from→to moves; the keyed switcher was chosen
-/// because the widget only observes square snapshots.)
+/// Snapshot changes without a move transition appear in the next frame.
 ///
-/// Drag and drop (§15.1) is additive to the click-click tap path. A pan that
-/// starts on a draggable square taps it through [onTapSquare] (selecting an
-/// own piece through the host screen's existing rules), draws a lifted piece
-/// overlay, highlights the hovered square, and on drop over a [legalTargets]
+/// Drag and drop (§15.1) is additive to the click-click tap path. A mouse
+/// press on a draggable square lifts the piece immediately. Touch uses a
+/// short movement threshold to distinguish taps from drags. Lifting selects
+/// the piece through [onTapSquare], highlights the hovered square, and on
+/// drop over a legal
 /// square calls [onMoveAttempt] — or, when that callback is absent, taps the
 /// destination through [onTapSquare]. The 64 per-square semantics nodes are
 /// untouched: the drag layer is `IgnorePointer` + `ExcludeSemantics`, so
@@ -63,6 +60,7 @@ import '../../chess/piece.dart';
 import '../../theme/board_theme.dart';
 import '../../theme/piece_theme.dart';
 import 'board_motion.dart';
+import 'chess_piece_painter.dart';
 
 /// The 64 glyphs the board recognizes, mapping glyph → (glyph, isWhite).
 ///
@@ -93,6 +91,15 @@ class CellPiece {
 
   /// `true` for white pieces.
   final bool isWhite;
+
+  PieceType get type => switch (glyph) {
+    '♚' || '♔' => PieceType.king,
+    '♛' || '♕' => PieceType.queen,
+    '♜' || '♖' => PieceType.rook,
+    '♝' || '♗' => PieceType.bishop,
+    '♞' || '♘' => PieceType.knight,
+    _ => PieceType.pawn,
+  };
 
   /// Parses a raw [Chessboard.squares] value.
   ///
@@ -166,6 +173,7 @@ class Chessboard extends StatefulWidget {
     this.terminalSquare,
     this.onTapSquare,
     this.onMoveAttempt,
+    this.canDropOn,
     this.canDragSquare,
     this.motion,
     this.premoves = const <BoardPremove>[],
@@ -211,10 +219,15 @@ class Chessboard extends StatefulWidget {
 
   /// Called when a drag ends on a legal destination: `(from, to)`.
   ///
-  /// Only fires when [legalTargets] contains the drop square. When `null`,
+  /// Only fires when [canDropOn] or [legalTargets] permits the drop. When `null`,
   /// the board falls back to [onTapSquare] on the destination so hosts that
   /// already implement click-click moves get drag support for free.
   final void Function(String from, String to)? onMoveAttempt;
+
+  /// Optional synchronous check of the host's current selection and targets.
+  ///
+  /// Pointer-up can arrive before an updated [legalTargets] list is rendered.
+  final bool Function(String from, String to)? canDropOn;
 
   /// Optional filter deciding which squares may start a drag.
   ///
@@ -271,15 +284,18 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
   /// Origin square of the in-flight drag, or `null` when not dragging.
   String? _dragFrom;
 
-  /// Square currently under the dragged piece.
-  String? _dragOver;
-
   /// Pointer position in board-local coordinates while dragging.
-  Offset? _dragPointer;
+  final _dragPointer = ValueNotifier<Offset?>(null);
 
   /// Pointer-down position and square, used to detect the drag threshold.
   Offset? _pressPosition;
   String? _pressSquare;
+  int? _activePointer;
+  int _gestureRevision = 0;
+  bool _touchDrag = false;
+  bool _dragMoved = false;
+  bool _selectedOnPress = false;
+  bool _suppressTap = false;
 
   bool get _dragging => _dragFrom != null;
 
@@ -291,10 +307,6 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
 
   /// Curved (ease-out) view of the motion controller.
   late final Animation<double> _motionCurve;
-
-  /// Cell size from the last laid-out frame, used to compute square centers
-  /// and to retarget an interrupted flight from its current visual position.
-  double _lastCell = 0;
 
   @override
   void initState() {
@@ -321,8 +333,17 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(covariant Chessboard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.interactive ||
+        widget.orientationWhite != oldWidget.orientationWhite) {
+      _cancelDrag();
+    }
     final motion = widget.motion;
-    if (motion == null) return;
+    if (motion == null ||
+        widget.orientationWhite != oldWidget.orientationWhite) {
+      _motionController.stop();
+      _flight = null;
+      return;
+    }
     if (motion == oldWidget.motion && widget.squares == oldWidget.squares) {
       return;
     }
@@ -332,6 +353,7 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
   @override
   void dispose() {
     _motionController.dispose();
+    _dragPointer.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -369,9 +391,9 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
     // current visual position rather than jumping back to the new origin.
     Offset? startForThis;
     final old = _flight;
-    if (old != null && _motionController.isAnimating) {
+    if (old != null && old.to == from && _motionController.isAnimating) {
       final t = _motionCurve.value;
-      final oldToCenter = _squareCenter(old.to, _lastCell);
+      final oldToCenter = _squareCenter(old.to, 1);
       startForThis = Offset.lerp(old.startOffset, oldToCenter, t);
     }
 
@@ -414,7 +436,7 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
         from: from,
         to: to,
         fromRaw: fromRaw,
-        startOffset: startForThis ?? _squareCenter(from, _lastCell),
+        startOffset: startForThis ?? _squareCenter(from, 1),
         capturedSquare: capturedSquare,
         capturedRaw: capturedRaw,
         rookFrom: rookFrom,
@@ -438,18 +460,10 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Responsive square sizing: fill the width, clamp by bounded height
-        // (e.g. side-by-side layouts), fall back to 320px when unbounded
-        // (scroll views, dialogs) so the board never collapses or explodes.
-        double size = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : 320;
-        if (constraints.maxHeight.isFinite) {
-          size = math.min(size, constraints.maxHeight);
-        }
-        size = math.max(size, 120);
+        final available = math.min(constraints.maxWidth, constraints.maxHeight);
+        final size = available.isFinite ? available : 320.0;
+        if (size <= 0) return const SizedBox.shrink();
         final cell = size / 8;
-        _lastCell = cell;
         final canDrag = widget.interactive && widget.onTapSquare != null;
         final dragPiece = _dragFrom == null
             ? null
@@ -472,17 +486,19 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
               child: MouseRegion(
                 cursor: _dragging
                     ? SystemMouseCursors.grabbing
-                    : (canDrag ? SystemMouseCursors.grab : MouseCursor.defer),
+                    : MouseCursor.defer,
                 child: Listener(
                   behavior: HitTestBehavior.opaque,
                   onPointerDown: (event) => _handlePointerDown(event, size),
-                  onPointerMove: (event) => _handlePointerMove(event, size),
+                  onPointerMove: _handlePointerMove,
                   onPointerUp: (event) => _handlePointerUp(event, size),
-                  onPointerCancel: (_) => _cancelDrag(),
+                  onPointerCancel: (event) {
+                    if (event.pointer == _activePointer) _cancelDrag();
+                  },
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(8),
-                      boxShadow: kElevationToShadow[4],
+                      boxShadow: kElevationToShadow[2],
                       color: widget.boardTheme.darkSquare,
                     ),
                     child: ClipRRect(
@@ -521,27 +537,75 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
                             // ExcludeSemantics keep the drag purely visual so
                             // neither hit testing nor the 64 square semantics
                             // nodes change mid-gesture.
-                            if (_dragging &&
-                                dragPiece != null &&
-                                _dragPointer != null)
-                              Positioned(
-                                key: const ValueKey<String>(
-                                  'chessboard-drag-overlay',
-                                ),
-                                left: _dragPointer!.dx - cell / 2,
-                                top: _dragPointer!.dy - cell / 2,
-                                width: cell,
-                                height: cell,
+                            if (_dragging && dragPiece != null)
+                              Positioned.fill(
                                 child: IgnorePointer(
                                   child: ExcludeSemantics(
-                                    child: Transform.scale(
-                                      scale: 1.08,
-                                      child: Center(
-                                        child: _buildGlyph(
-                                          dragPiece,
-                                          cell,
-                                          lifted: true,
+                                    child: RepaintBoundary(
+                                      child: ValueListenableBuilder<Offset?>(
+                                        valueListenable: _dragPointer,
+                                        child: Transform.scale(
+                                          scale: 1.1,
+                                          child: Center(
+                                            child: _buildGlyph(
+                                              dragPiece,
+                                              cell,
+                                              lifted: true,
+                                            ),
+                                          ),
                                         ),
+                                        builder: (context, pointer, piece) {
+                                          if (pointer == null) {
+                                            return const SizedBox.shrink();
+                                          }
+                                          final square = _squareAt(
+                                            pointer,
+                                            size,
+                                          );
+                                          final hover = square == null
+                                              ? null
+                                              : _squareCenter(square, cell);
+                                          return Stack(
+                                            children: [
+                                              if (hover != null)
+                                                Positioned(
+                                                  left: hover.dx - cell / 2,
+                                                  top: hover.dy - cell / 2,
+                                                  width: cell,
+                                                  height: cell,
+                                                  child: DecoratedBox(
+                                                    key: ValueKey<String>(
+                                                      'drag-hover-$square',
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      border: Border.all(
+                                                        color: const Color(
+                                                          0xDBFFFFFF,
+                                                        ),
+                                                        width: (cell * 0.045)
+                                                            .clamp(1.0, 3.0),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              Positioned(
+                                                key: const ValueKey<String>(
+                                                  'chessboard-drag-overlay',
+                                                ),
+                                                left: pointer.dx - cell / 2,
+                                                top:
+                                                    pointer.dy -
+                                                    cell / 2 -
+                                                    (_touchDrag
+                                                        ? cell * 0.46
+                                                        : 0),
+                                                width: cell,
+                                                height: cell,
+                                                child: piece!,
+                                              ),
+                                            ],
+                                          );
+                                        },
                                       ),
                                     ),
                                   ),
@@ -599,7 +663,6 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
     final raw = widget.squares[square];
     final piece = CellPiece.parse(raw);
     final isTarget = widget.legalTargets.contains(square);
-    final isDragOver = _dragging && _dragOver == square;
     final hiddenByFlight = _flight?.hides(square) ?? false;
     final badge = widget.variantBadges[square];
     final labelColor = widget.boardTheme.labelColorFor(isLight);
@@ -613,7 +676,7 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
       // One real semantics node per square. `container` keeps the 64 cells
       // from collapsing into a single ancestor node, while `excludeSemantics`
       // hides the piece glyph / coordinate labels — so the per-cell
-      // AnimatedSwitcher can animate without adding or removing semantics
+      // visuals can change without adding or removing semantics
       // nodes mid-frame (which produced engine AXTree deserialization
       // errors). The tap action is declared here so it survives the
       // descendant exclusion.
@@ -623,139 +686,136 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
         button: canTap,
         label: _semanticLabel(square, raw),
         onTap: canTap ? () => widget.onTapSquare!(square) : null,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: canTap ? () => widget.onTapSquare!(square) : null,
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              Container(color: base),
-              if (overlay != null)
-                Container(
-                  // Translucent so the square tone shows through; keeps the
-                  // blue/amber/red families distinguishable per the theme
-                  // accessibility contract.
-                  color: overlay.withValues(alpha: 0.55),
-                ),
-              if (isDragOver)
-                Container(
-                  key: ValueKey<String>('drag-hover-$square'),
-                  decoration: BoxDecoration(
-                    color: widget.boardTheme.captureRing.withValues(
-                      alpha: 0.18,
-                    ),
-                    border: Border.all(
-                      color: widget.boardTheme.captureRing.withValues(
-                        alpha: 0.9,
-                      ),
-                      width: math.max(2, cell * 0.04),
-                    ),
-                  ),
-                ),
-              if (isTarget && piece == null)
-                Center(
-                  child: Container(
-                    width: cell * 0.28,
-                    height: cell * 0.28,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: widget.boardTheme.legalDot.withValues(alpha: 0.85),
-                    ),
-                  ),
-                ),
-              if (isTarget && piece != null)
-                Center(
-                  child: Container(
-                    width: cell * 0.92,
-                    height: cell * 0.92,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: widget.boardTheme.captureRing.withValues(
-                          alpha: 0.9,
+        child: MouseRegion(
+          cursor: _dragging
+              ? SystemMouseCursors.grabbing
+              : _canLift(square)
+              ? SystemMouseCursors.grab
+              : canTap && isTarget
+              ? SystemMouseCursors.click
+              : MouseCursor.defer,
+          child: RawGestureDetector(
+            // Playable pieces own touch gestures. Starting on other squares
+            // leaves vertical gestures available to a surrounding scroll view.
+            gestures: _canLift(square)
+                ? <Type, GestureRecognizerFactory>{
+                    EagerGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                          EagerGestureRecognizer
+                        >(
+                          () => EagerGestureRecognizer(
+                            supportedDevices: const {PointerDeviceKind.touch},
+                          ),
+                          (_) {},
                         ),
-                        width: math.max(2, cell * 0.05),
-                      ),
+                  }
+                : const <Type, GestureRecognizerFactory>{},
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: canTap
+                  ? () {
+                      if (!_suppressTap) widget.onTapSquare!(square);
+                    }
+                  : null,
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  Container(color: base),
+                  if (overlay != null)
+                    Container(
+                      // Translucent so the square tone shows through; keeps the
+                      // blue/amber/red families distinguishable per the theme
+                      // accessibility contract.
+                      color: overlay.withValues(alpha: 0.55),
                     ),
-                  ),
-                ),
-              // Piece glyph with move-animation: keyed by content so any
-              // arrival/departure scales + fades over 160ms. While a drag is
-              // in flight the source glyph is transparent (same key, so the
-              // visual snaps back without a spurious switcher transition).
-              // During a §15.2 motion flight the destination (and a castling
-              // rook's destination) keep their final glyph but stay
-              // transparent — same key again, so landing restores them with
-              // no switcher pop — while the switcher duration drops to zero
-              // so the snap-to-hidden happens instantly beneath the sliding
-              // overlay.
-              AnimatedSwitcher(
-                duration: _flight != null
-                    ? Duration.zero
-                    : const Duration(milliseconds: 160),
-                transitionBuilder: (child, animation) => ScaleTransition(
-                  scale: Tween<double>(begin: 0.6, end: 1).animate(animation),
-                  child: FadeTransition(opacity: animation, child: child),
-                ),
-                child: piece == null
-                    ? SizedBox(key: ValueKey<String>('empty-$square'))
-                    : Center(
-                        key: ValueKey<String>('piece-$square-$raw'),
-                        child: Opacity(
-                          opacity: (_dragFrom == square || hiddenByFlight)
-                              ? 0
-                              : 1,
-                          child: _buildGlyph(piece, cell),
+                  if (isTarget && piece == null)
+                    Center(
+                      child: Container(
+                        width: cell * 0.23,
+                        height: cell * 0.23,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: widget.boardTheme.legalDot.withValues(
+                            alpha: 0.85,
+                          ),
                         ),
                       ),
+                    ),
+                  if (isTarget && piece != null)
+                    Center(
+                      child: Container(
+                        width: cell * 0.92,
+                        height: cell * 0.92,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: widget.boardTheme.captureRing.withValues(
+                              alpha: 0.9,
+                            ),
+                            width: math.max(2, cell * 0.05),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (piece != null)
+                    Center(
+                      key: ValueKey<String>('piece-$square-$raw'),
+                      child: Opacity(
+                        opacity: (_dragFrom == square || hiddenByFlight)
+                            ? 0
+                            : 1,
+                        child: _buildGlyph(piece, cell),
+                      ),
+                    ),
+                  if (badge != null)
+                    Positioned(
+                      right: cell * 0.04,
+                      top: cell * 0.04,
+                      child: Container(
+                        padding: EdgeInsets.all(cell * 0.03),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(cell * 0.08),
+                        ),
+                        child: Text(
+                          badge,
+                          style: TextStyle(fontSize: cell * 0.2, height: 1),
+                        ),
+                      ),
+                    ),
+                  if (widget.showCoordinates) ...<Widget>[
+                    // Rank numbers down the left edge (top of each cell).
+                    if (displayCol == 0)
+                      Positioned(
+                        left: cell * 0.08,
+                        top: cell * 0.04,
+                        child: Text(
+                          '${rank + 1}',
+                          style: TextStyle(
+                            color: labelColor,
+                            fontSize: (cell * 0.19).clamp(0.0, 16.0),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    // File letters along the bottom edge (right of each cell).
+                    if (displayRow == 7)
+                      Positioned(
+                        right: cell * 0.08,
+                        bottom: cell * 0.04,
+                        child: Text(
+                          kFiles[file],
+                          style: TextStyle(
+                            color: labelColor,
+                            fontSize: (cell * 0.19).clamp(0.0, 16.0),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                  ],
+                ],
               ),
-              if (badge != null)
-                Positioned(
-                  right: cell * 0.04,
-                  top: cell * 0.04,
-                  child: Container(
-                    padding: EdgeInsets.all(cell * 0.03),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.65),
-                      borderRadius: BorderRadius.circular(cell * 0.08),
-                    ),
-                    child: Text(
-                      badge,
-                      style: TextStyle(fontSize: cell * 0.2, height: 1),
-                    ),
-                  ),
-                ),
-              if (widget.showCoordinates) ...<Widget>[
-                // Rank numbers down the left edge (top of each cell).
-                if (displayCol == 0)
-                  Positioned(
-                    left: cell * 0.06,
-                    top: cell * 0.04,
-                    child: Text(
-                      '${rank + 1}',
-                      style: TextStyle(
-                        color: labelColor,
-                        fontSize: cell * 0.2,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                // File letters along the bottom edge (right of each cell).
-                if (displayRow == 7)
-                  Positioned(
-                    right: cell * 0.08,
-                    bottom: cell * 0.04,
-                    child: Text(
-                      kFiles[file],
-                      style: TextStyle(
-                        color: labelColor,
-                        fontSize: cell * 0.2,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-              ],
-            ],
+            ),
           ),
         ),
       ),
@@ -770,6 +830,12 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
     final stroke = piece.isWhite
         ? widget.pieceTheme.whiteStroke
         : widget.pieceTheme.blackStroke;
+    if (widget.pieceTheme.fontFamily == null) {
+      return CustomPaint(
+        size: Size.square(cell * 0.94),
+        painter: ChessPiecePainter(piece.type, fill, stroke, lifted),
+      );
+    }
     final strokeWidth = (cell * 0.05).clamp(1.5, 4.0);
     return Stack(
       alignment: Alignment.center,
@@ -816,7 +882,7 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
     final t = _motionCurve.value;
     final pieces = <Widget>[];
     final toCenter = _squareCenter(flight.to, cell);
-    final pos = Offset.lerp(flight.startOffset, toCenter, t);
+    final pos = Offset.lerp(flight.startOffset * cell, toCenter, t);
     if (pos != null) {
       pieces.add(
         _motionPiece('chessboard-motion-piece', flight.fromRaw, pos, cell),
@@ -942,10 +1008,9 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
     );
   }
 
-  /// Handles a pointer-down: remembers the press for tap-vs-drag detection
-  /// and treats a secondary-button press as “cancel the current drag” (or,
-  /// with no drag in flight, the host's right-click hook for premoves).
+  /// Lifts on mouse-down and records the press for click or touch handling.
   void _handlePointerDown(PointerDownEvent event, double size) {
+    if (!widget.interactive || widget.onTapSquare == null) return;
     if ((event.buttons & kSecondaryButton) != 0) {
       if (_dragging) {
         _cancelDrag();
@@ -954,26 +1019,48 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
       }
       return;
     }
+    if (_activePointer != null || (event.buttons & kPrimaryButton) == 0) return;
+    _gestureRevision++;
+    _suppressTap = false;
+    final square = _squareAt(event.localPosition, size);
+    if (square == null || !_canLift(square)) return;
+    _activePointer = event.pointer;
+    _touchDrag = event.kind == PointerDeviceKind.touch;
+    _dragMoved = false;
+    _selectedOnPress = false;
     _pressPosition = event.localPosition;
-    _pressSquare = _squareAt(event.localPosition, size);
+    _pressSquare = square;
+    if (event.kind == PointerDeviceKind.mouse) {
+      _liftPiece(square, event.localPosition);
+    }
   }
 
-  /// Starts a drag once the pointer travels past [kTouchSlop], then tracks the
-  /// hovered square and lifted piece position for every subsequent move.
-  void _handlePointerMove(PointerMoveEvent event, double size) {
+  /// Tracks the pointer immediately for lifted pieces and starts touch drags
+  /// once the pointer travels far enough to distinguish them from taps.
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (event.pointer != _activePointer) return;
+    final start = _pressPosition!;
+    final position = event.localPosition;
+    final distanceSquared = (position - start).distanceSquared;
     if (_dragging) {
-      setState(() {
-        _dragPointer = event.localPosition;
-        _dragOver = _squareAt(event.localPosition, size);
-      });
+      _dragMoved = _dragMoved || distanceSquared >= 16;
+      _dragPointer.value = position;
       return;
     }
-    final press = _pressSquare;
-    final start = _pressPosition;
-    if (press == null || start == null) return;
-    if ((event.localPosition - start).distance < kTouchSlop) return;
-    _startDrag(press, event.localPosition, size);
+    final threshold = _touchDrag ? 8.0 : 4.0;
+    final from = _pressSquare!;
+    if (distanceSquared >= threshold * threshold && _canLift(from)) {
+      _dragMoved = true;
+      _liftPiece(from, position);
+    }
   }
+
+  bool _canLift(String square) =>
+      widget.interactive &&
+      widget.onTapSquare != null &&
+      !widget.legalTargets.contains(square) &&
+      CellPiece.parse(widget.squares[square]) != null &&
+      (widget.canDragSquare?.call(square) ?? true);
 
   /// Begins a drag from [from] at [position].
   ///
@@ -981,38 +1068,56 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
   /// selection/legal-target logic runs unchanged. Squares that are already
   /// legal targets are left to the tap path: tapping a target must keep
   /// performing the click-click move.
-  void _startDrag(String from, Offset position, double size) {
-    _pressPosition = null;
-    _pressSquare = null;
-    if (!widget.interactive || widget.onTapSquare == null) return;
-    if (widget.legalTargets.contains(from)) return;
-    if (CellPiece.parse(widget.squares[from]) == null) return;
-    final canDrag = widget.canDragSquare;
-    if (canDrag != null && !canDrag(from)) return;
-    setState(() {
-      _dragFrom = from;
-      _dragPointer = position;
-      _dragOver = _squareAt(position, size);
-    });
+  void _liftPiece(String from, Offset position) {
+    _suppressTap = true;
+    _dragPointer.value = position;
+    setState(() => _dragFrom = from);
     _focusNode.requestFocus();
-    if (widget.selected != from) widget.onTapSquare!.call(from);
+    _selectedOnPress = widget.selected != from;
+    if (_selectedOnPress) widget.onTapSquare!.call(from);
   }
 
   /// Completes a drag: a legal drop calls [Chessboard.onMoveAttempt] (or the
   /// click-click fallback), everything else snaps back without a move.
   void _handlePointerUp(PointerUpEvent event, double size) {
+    if (event.pointer != _activePointer) return;
+    _activePointer = null;
+    final pressed = _pressSquare;
     _pressPosition = null;
     _pressSquare = null;
     final from = _dragFrom;
-    if (from == null) return;
     final to = _squareAt(event.localPosition, size);
-    final isLegal = to != null && widget.legalTargets.contains(to);
-    setState(() {
-      _dragFrom = null;
-      _dragOver = null;
-      _dragPointer = null;
-    });
-    if (!isLegal) return;
+    if (from == null) {
+      if (_touchDrag && pressed != null && pressed == to) {
+        widget.onTapSquare?.call(pressed);
+      }
+      return;
+    }
+    setState(() => _dragFrom = null);
+    if (to == null) return;
+    if (to == from) {
+      if (!_dragMoved && !_selectedOnPress) widget.onTapSquare?.call(to);
+      return;
+    }
+    if (widget.canDropOn != null || widget.selected == from) {
+      _commitDrop(from, to);
+    } else {
+      // Move and up events can arrive before selection and its targets have
+      // reached the board in the next frame.
+      final revision = _gestureRevision;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && revision == _gestureRevision) {
+          _commitDrop(from, to);
+        }
+      });
+    }
+  }
+
+  void _commitDrop(String from, String to) {
+    if (!widget.interactive) return;
+    final legal =
+        widget.canDropOn?.call(from, to) ?? widget.legalTargets.contains(to);
+    if (!legal) return;
     final attempt = widget.onMoveAttempt;
     if (attempt != null) {
       attempt(from, to);
@@ -1024,14 +1129,11 @@ class _ChessboardState extends State<Chessboard> with TickerProviderStateMixin {
   /// Cancels the in-flight drag without a move (Esc, right-click, pointer
   /// cancellation).
   void _cancelDrag() {
-    if (!_dragging) return;
-    setState(() {
-      _dragFrom = null;
-      _dragOver = null;
-      _dragPointer = null;
-      _pressPosition = null;
-      _pressSquare = null;
-    });
+    _gestureRevision++;
+    _activePointer = null;
+    _pressPosition = null;
+    _pressSquare = null;
+    if (_dragging) setState(() => _dragFrom = null);
   }
 
   /// Escape aborts a drag while the board owns focus.
@@ -1123,7 +1225,7 @@ class _BoardFlight {
 
   /// Board-local position the slide starts from — the origin square center,
   /// or the interrupted flight's current visual position on a retarget.
-  final Offset startOffset;
+  final Offset startOffset; // In cell units so resizing preserves the flight.
 
   /// Square where a captured glyph fades (destination for captures, beside
   /// it for en passant), or `null`.

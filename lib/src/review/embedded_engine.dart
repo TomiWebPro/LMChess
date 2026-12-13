@@ -41,7 +41,6 @@
 library;
 
 import 'dart:async';
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -49,6 +48,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'engine_adapter.dart';
+import 'engine_abi_stub.dart' if (dart.library.ffi) 'dart:ffi';
 import '../diagnostics/app_log.dart';
 
 /// Locates (and first-run extracts) the embedded Stockfish binary.

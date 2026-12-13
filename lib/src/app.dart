@@ -1,4 +1,4 @@
-﻿/// [ArenaApp] root: MaterialApp, providers, responsive shell, route table.
+/// [ArenaApp] root: MaterialApp, providers, responsive shell, route table.
 ///
 /// * **Providers**: [themeRegistryProvider]/[themeModeProvider] (declared in
 ///   `theme/registry.dart`) and [agentListProvider] (declared in
@@ -26,7 +26,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'theme/arena_theme.dart';
 import 'theme/registry.dart';
+import 'ui/backend/review_resolver.dart' show ReviewGame;
 import 'ui/screens/arena_screen.dart';
 import 'ui/screens/game_screen.dart';
 import 'ui/screens/review_screen.dart';
@@ -44,11 +46,7 @@ export 'storage/repository_provider.dart'
     show appRepositoryProvider, eventStoreProvider;
 export 'theme/registry.dart' show themeRegistryProvider, themeModeProvider;
 export 'ui/ui_models.dart'
-    show
-        agentListProvider,
-        ArenaRoutes,
-        AgentConfig,
-        AgentListStore;
+    show agentListProvider, ArenaRoutes, AgentConfig, AgentListStore;
 
 /// Dev-only kill switch for the Windows accessibility-bridge crash
 /// (flutter/flutter#175041). Set via
@@ -72,17 +70,9 @@ class ArenaApp extends ConsumerWidget {
     final mode = ref.watch(themeModeProvider);
     return MaterialApp(
       title: 'LLM Chess Arena',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.green),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.green,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: arenaTheme(Brightness.light),
+      darkTheme: arenaTheme(Brightness.dark),
+      debugShowCheckedModeBanner: false,
       themeMode: mode,
       // Windows accessibility-bridge guard (flutter/flutter#182444,
       // flutter/flutter#175041): a stray UIA client forces
@@ -120,16 +110,25 @@ Map<String, WidgetBuilder> get _routeTable => <String, WidgetBuilder>{
       const _RoutedScreen(title: 'Game · Human & Engines', child: GameScreen()),
   ArenaRoutes.watch: (_) =>
       const _RoutedScreen(title: 'Game · Human & Engines', child: GameScreen()),
-  ArenaRoutes.game: (_) =>
-      const _RoutedScreen(title: 'Game · Human & Engines', child: GameScreen()),
+  ArenaRoutes.game: (_) => const _RoutedScreen(
+    title: 'Game',
+    child: GameScreen(showMovesFirst: true),
+  ),
   ArenaRoutes.arena: (_) =>
       const _RoutedScreen(title: 'Arena', child: ArenaScreen()),
   ArenaRoutes.stats: (_) =>
       const _RoutedScreen(title: 'Statistics', child: StatsScreen()),
-  ArenaRoutes.review: (_) =>
-      const _RoutedScreen(title: 'Review', child: ReviewScreen()),
-  ArenaRoutes.agents: (_) =>
-      const _RoutedScreen(title: 'Settings', child: SettingsScreen()),
+  ArenaRoutes.review: (context) {
+    final game = ModalRoute.settingsOf(context)?.arguments;
+    return _RoutedScreen(
+      title: 'Review',
+      child: ReviewScreen(initialGame: game is ReviewGame ? game : null),
+    );
+  },
+  ArenaRoutes.agents: (_) => const _RoutedScreen(
+    title: 'Agent settings',
+    child: SettingsScreen(agentsFirst: true),
+  ),
   ArenaRoutes.settings: (_) =>
       const _RoutedScreen(title: 'Settings', child: SettingsScreen()),
 };
@@ -166,16 +165,28 @@ class _Destination {
   final IconData icon;
 
   /// Content builder.
-  final WidgetBuilder screen;
+  final Widget Function(VoidCallback openGame) screen;
 }
 
 /// Shell destinations in nav order.
 final List<_Destination> _destinations = <_Destination>[
-  _Destination('Game', Icons.sports_esports_outlined, (_) => GameScreen()),
+  _Destination(
+    'Game',
+    Icons.grid_view_rounded,
+    (_) => const GameScreen(showMovesFirst: true),
+  ),
   _Destination('Arena', Icons.emoji_events_outlined, (_) => ArenaScreen()),
-  _Destination('Stats', Icons.bar_chart_outlined, (_) => StatsScreen()),
-  _Destination('Review', Icons.replay_outlined, (_) => ReviewScreen()),
-  _Destination('Settings', Icons.palette_outlined, (_) => SettingsScreen()),
+  _Destination(
+    'Stats',
+    Icons.bar_chart_outlined,
+    (openGame) => StatsScreen(onOpenGame: openGame),
+  ),
+  _Destination(
+    'Review',
+    Icons.replay_outlined,
+    (openGame) => ReviewScreen(onOpenGame: openGame),
+  ),
+  _Destination('Settings', Icons.settings_outlined, (_) => SettingsScreen()),
 ];
 
 /// Phone bottom-bar slots: the four daily destinations (Game, Arena, Stats,
@@ -185,6 +196,38 @@ const List<int> _phoneBarIndices = <int>[0, 1, 2, 3];
 /// Phone "More" overflow: everything not on the bottom bar (Settings).
 /// Indices into [_destinations].
 const List<int> _phoneOverflowIndices = <int>[4];
+
+class _ArenaMark extends StatelessWidget {
+  const _ArenaMark();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: theme.colorScheme.primary,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            '♞',
+            style: TextStyle(
+              color: theme.colorScheme.onPrimary,
+              fontSize: 29,
+              height: 1,
+            ),
+          ),
+        ),
+        const SizedBox(height: 7),
+        Text('LMChess', style: theme.textTheme.labelMedium),
+      ],
+    );
+  }
+}
 
 /// Responsive app shell: rail (≥700px) vs. bottom bar + drawer (<700px).
 class AppShell extends StatefulWidget {
@@ -226,8 +269,9 @@ class _AppShellState extends State<AppShell> {
         resendFullSemanticsTree();
       }
     };
-    SemanticsBinding.instance
-        .addSemanticsEnabledListener(_semanticsHealListener!);
+    SemanticsBinding.instance.addSemanticsEnabledListener(
+      _semanticsHealListener!,
+    );
   }
 
   @override
@@ -254,123 +298,135 @@ class _AppShellState extends State<AppShell> {
         return DebouncedBreakpoint<bool>(
           target: targetWide,
           builder: (context, wide) {
-        final body = IndexedStack(
-          index: _index,
-          children: <Widget>[
-            for (var i = 0; i < _destinations.length; i++)
-              // Hidden tabs stay mounted so their state survives tab
-              // switches, but they must not leak semantics into the
-              // accessibility tree. `RenderIndexedStack.index` only calls
-              // markNeedsLayout (never markNeedsSemanticsUpdate), so a switch
-              // can leave the engine holding the previous child's nodes and
-              // the next update is diffed against a stale tree — the source
-              // of the "… will not be in the tree and is not the new root"
-              // AXTree errors. Toggling ExcludeSemantics.excluding forces a
-              // matching semantics update on every switch, and TickerMode
-              // stops hidden tabs' animations from mutating semantics.
-              ExcludeSemantics(
-                key: ValueKey<String>(_destinations[i].label),
-                excluding: i != _index,
-                child: TickerMode(
-                  enabled: i == _index,
-                  child: TabVisibility(
-                    isVisible: i == _index,
-                    child: _destinations[i].screen(context),
-                  ),
-                ),
-              ),
-          ],
-        );
-        return Scaffold(
-          appBar: wide
-              ? null
-              : AppBar(title: Text(_destinations[_index].label)),
-          drawer: wide ? null : Drawer(
-            child: ListView(
+            final body = IndexedStack(
+              index: _index,
               children: <Widget>[
-                const DrawerHeader(
-                  child: Text(
-                    '♞ LLM Chess Arena',
-                    style: TextStyle(fontSize: 20),
-                  ),
-                ),
                 for (var i = 0; i < _destinations.length; i++)
-                  ListTile(
-                    leading: Icon(_destinations[i].icon),
-                    title: Text(_destinations[i].label),
-                    selected: i == _index,
-                    onTap: () {
-                      setState(() => _index = i);
-                      Navigator.pop(context);
-                    },
+                  // Hidden tabs stay mounted so their state survives tab
+                  // switches, but they must not leak semantics into the
+                  // accessibility tree. `RenderIndexedStack.index` only calls
+                  // markNeedsLayout (never markNeedsSemanticsUpdate), so a switch
+                  // can leave the engine holding the previous child's nodes and
+                  // the next update is diffed against a stale tree — the source
+                  // of the "… will not be in the tree and is not the new root"
+                  // AXTree errors. Toggling ExcludeSemantics.excluding forces a
+                  // matching semantics update on every switch, and TickerMode
+                  // stops hidden tabs' animations from mutating semantics.
+                  ExcludeSemantics(
+                    key: ValueKey<String>(_destinations[i].label),
+                    excluding: i != _index,
+                    child: TickerMode(
+                      enabled: i == _index,
+                      child: TabVisibility(
+                        isVisible: i == _index,
+                        child: _destinations[i].screen(
+                          () => setState(() => _index = 0),
+                        ),
+                      ),
+                    ),
                   ),
               ],
-            ),
-          ),
-          // One stable tree: `body` always lives in the Expanded at index 2,
-          // so crossing the 700px breakpoint swaps only the leading chrome
-          // instead of tearing down and re-inflating every tab (which also
-          // silently killed running games).
-          body: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              if (wide)
-                NavigationRail(
-                  selectedIndex: _index,
-                  labelType: NavigationRailLabelType.all,
-                  destinations: <NavigationRailDestination>[
-                    for (final d in _destinations)
-                      NavigationRailDestination(
-                        icon: Icon(d.icon),
-                        label: Text(d.label),
+            );
+            return Scaffold(
+              appBar: wide
+                  ? null
+                  : AppBar(title: Text(_destinations[_index].label)),
+              drawer: wide
+                  ? null
+                  : Drawer(
+                      child: ListView(
+                        children: <Widget>[
+                          const DrawerHeader(
+                            child: Text(
+                              '♞ LLM Chess Arena',
+                              style: TextStyle(fontSize: 20),
+                            ),
+                          ),
+                          for (var i = 0; i < _destinations.length; i++)
+                            ListTile(
+                              leading: Icon(_destinations[i].icon),
+                              title: Text(_destinations[i].label),
+                              selected: i == _index,
+                              onTap: () {
+                                setState(() => _index = i);
+                                Navigator.pop(context);
+                              },
+                            ),
+                        ],
                       ),
-                  ],
-                  onDestinationSelected: (i) => setState(() => _index = i),
-                )
-              else
-                const SizedBox.shrink(),
-              if (wide)
-                const VerticalDivider(width: 1)
-              else
-                const SizedBox.shrink(),
-              Expanded(child: body),
-            ],
-          ),
-          bottomNavigationBar: wide ? null : NavigationBar(
-            // The phone bar holds the four daily destinations (Game, Arena,
-            // Stats, Review); the "More" sheet holds Settings.
-            selectedIndex: _phoneBarSelectedIndex(_index),
-            onDestinationSelected: (i) {
-              if (i == _phoneBarIndices.length) {
-                _openMore();
-              } else {
-                setState(() => _index = _phoneBarIndices[i]);
-              }
-            },
-            destinations: const <NavigationDestination>[
-              NavigationDestination(
-                icon: Icon(Icons.sports_esports_outlined),
-                label: 'Game',
+                    ),
+              // One stable tree: `body` always lives in the Expanded at index 2,
+              // so crossing the 700px breakpoint swaps only the leading chrome
+              // instead of tearing down and re-inflating every tab (which also
+              // silently killed running games).
+              body: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (wide)
+                    NavigationRail(
+                      selectedIndex: _index,
+                      minWidth: 86,
+                      scrollable: true,
+                      leading: const Padding(
+                        padding: EdgeInsets.only(top: 18, bottom: 20),
+                        child: _ArenaMark(),
+                      ),
+                      labelType: NavigationRailLabelType.all,
+                      destinations: <NavigationRailDestination>[
+                        for (final d in _destinations)
+                          NavigationRailDestination(
+                            icon: Icon(d.icon),
+                            label: Text(d.label),
+                          ),
+                      ],
+                      onDestinationSelected: (i) => setState(() => _index = i),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  if (wide)
+                    const VerticalDivider(width: 1)
+                  else
+                    const SizedBox.shrink(),
+                  Expanded(child: body),
+                ],
               ),
-              NavigationDestination(
-                icon: Icon(Icons.emoji_events_outlined),
-                label: 'Arena',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.bar_chart_outlined),
-                label: 'Stats',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.replay_outlined),
-                label: 'Review',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.more_horiz),
-                label: 'More',
-              ),
-            ],
-          ),
-        );
+              bottomNavigationBar: wide
+                  ? null
+                  : NavigationBar(
+                      // The phone bar holds the four daily destinations (Game, Arena,
+                      // Stats, Review); the "More" sheet holds Settings.
+                      selectedIndex: _phoneBarSelectedIndex(_index),
+                      onDestinationSelected: (i) {
+                        if (i == _phoneBarIndices.length) {
+                          _openMore();
+                        } else {
+                          setState(() => _index = _phoneBarIndices[i]);
+                        }
+                      },
+                      destinations: const <NavigationDestination>[
+                        NavigationDestination(
+                          icon: Icon(Icons.grid_view_rounded),
+                          label: 'Game',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.emoji_events_outlined),
+                          label: 'Arena',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.bar_chart_outlined),
+                          label: 'Stats',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.replay_outlined),
+                          label: 'Review',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.more_horiz),
+                          label: 'More',
+                        ),
+                      ],
+                    ),
+            );
           },
         );
       },

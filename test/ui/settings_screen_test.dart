@@ -161,7 +161,7 @@ void main() {
 
   group('board-theme radio group', () {
     testWidgets(
-        'Board-theme radio tiles list all four built-in themes (Classic, Midnight, Forest, Sepia)',
+        'Board-theme radio tiles list the built-in themes',
         (tester) async {
       await _pumpShell(tester);
 
@@ -169,9 +169,7 @@ void main() {
       expect(find.text('Midnight'), findsOneWidget);
       expect(find.text('Forest'), findsOneWidget);
       expect(find.text('Sepia'), findsOneWidget);
-
-      // Each tile has a "Built-in" subtitle (4 board + 3 piece = 7 total).
-      expect(find.text('Built-in'), findsNWidgets(7));
+      expect(find.text('Dusk'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -198,7 +196,8 @@ void main() {
         (tester) async {
       await _pumpShell(tester);
 
-      for (final name in ['Classic', 'Midnight', 'Forest', 'Sepia']) {
+      for (final name in ['Classic', 'Midnight', 'Forest', 'Sepia', 'Dusk']) {
+        await tester.ensureVisible(find.text(name));
         await tester.tap(find.text(name));
         await tester.pump();
       }
@@ -221,8 +220,6 @@ void main() {
       expect(find.text('Alpha'), findsOneWidget);
       expect(find.text('Flat'), findsOneWidget);
 
-      // Each tile shows a built-in subtitle.
-      expect(find.text('Built-in'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 

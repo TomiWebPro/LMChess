@@ -168,6 +168,9 @@ class AgentRequest {
   /// response stream; the runner checks it between attempts.
   final CancelToken? cancelToken;
 
+  /// Correlation id shared by the same seat's requests within a game.
+  final String? sessionId;
+
   /// Creates a move request.
   const AgentRequest({
     required this.systemPrompt,
@@ -177,6 +180,7 @@ class AgentRequest {
     this.maxTokens = 1024,
     this.seed,
     this.cancelToken,
+    this.sessionId,
   });
 }
 

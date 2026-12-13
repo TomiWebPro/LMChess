@@ -50,6 +50,7 @@ import '../../llm/gemini_provider.dart';
 import '../../llm/openai_provider.dart';
 import '../../llm/prompt_board.dart';
 import '../../llm/provider.dart';
+import '../../stockfish/stockfish_move.dart';
 import 'board_mapper.dart';
 import 'review_resolver.dart';
 import 'telemetry_logs.dart';
@@ -57,6 +58,10 @@ import '../../variant/chaotic_engine.dart';
 import '../../variant/interpretation.dart';
 import '../../variant/variant_board.dart';
 import '../../variant/variant_replay.dart';
+
+/// One full move consists of one turn by each side.
+const int arenaMoveLimit = 600;
+const int _arenaPlyLimit = 2 * arenaMoveLimit;
 
 /// Turn-provider factory the pumps resolve each AI turn through.
 ///
@@ -245,11 +250,14 @@ class ArenaRunner {
     final orch = GameOrchestrator(
       config: GameConfig(
         mode: GameMode.standard,
-        timeControl: const TimeControl(
-          type: TimeControlType.fixed,
-          initialMs: 600000,
+        timeControl: _arenaClock(
+          config,
+          fallback: const TimeControl(
+            type: TimeControlType.fixed,
+            initialMs: 600000,
+          ),
         ),
-        maxMoves: 200,
+        maxMoves: _arenaPlyLimit,
         seed: seed,
       ),
       white: GameParticipant(
@@ -271,6 +279,7 @@ class ArenaRunner {
       legalMoves: legalUcis(engine),
     );
     orch.startGame();
+    String? providerFailure;
     try {
       while (!cancelled()) {
         if (_isTerminal(orch.state)) break;
@@ -280,12 +289,37 @@ class ArenaRunner {
         final backend = color == 'w' ? white : black;
         orch.bindAgent(backend);
         final before = orch.moveHistory.length;
-        final provider = await turnProviderFactory(
-          backend,
-          orch.legalMoves,
-          seed: _turnSeed(seed, before),
-          phrase: '${backend.name} move',
-        );
+        final LlmProvider provider;
+        try {
+          provider = backend.providerId == ProviderId.stockfish
+              ? await stockfishMoveProvider(
+                  engine.toFen(),
+                  orch.legalMoves,
+                  elo: backend.stockfishElo,
+                  phrase: '${backend.name} move',
+                )
+              : await turnProviderFactory(
+                  backend,
+                  orch.legalMoves,
+                  seed: _turnSeed(seed, before),
+                  phrase: '${backend.name} move',
+                );
+        } catch (error, stackTrace) {
+          effectiveLog.error(
+            'Could not start ${backend.name} at ply $before',
+            tag: 'arena-runner',
+            gameId: pairing.gameId,
+            tournamentId: config.id,
+            error: error,
+            stackTrace: stackTrace,
+          );
+          providerFailure = backend.providerId == ProviderId.stockfish
+              ? 'Stockfish could not make a move for ${backend.name}. '
+                    'Check the engine connection in Manage agents.'
+              : 'Could not start ${backend.name}. '
+                    'Check its connection in Manage agents.';
+          break;
+        }
         AgentTurnResult? result;
         try {
           result = await orch.requestAiTurn(
@@ -384,11 +418,14 @@ class ArenaRunner {
       onOrchestrator?.call(null);
       orch.dispose();
     }
-    if (orch.state == OrchestratorState.failed) {
+    if (providerFailure != null || orch.state == OrchestratorState.failed) {
       for (final turn in pending) {
         turn.flush(log: log, gameId: pairing.gameId, tournamentId: config.id);
       }
-      final detail = orch.failureMessage ?? 'orchestrator failed';
+      final detail =
+          providerFailure ??
+          orch.failureMessage ??
+          'The game stopped unexpectedly.';
       effectiveLog.error(
         'arena standard failed kind=orchestratorFailed seq=$applied',
         tag: 'arena-runner',
@@ -468,6 +505,13 @@ class ArenaRunner {
     bool Function()? isCancelled,
     ArenaProgressCallback? onProgress,
     BackendLog? backendLog,
+    VariantBoard? startingBoard,
+    Map<PieceColor, Future<String?> Function(VariantBoard)> humanTurns =
+        const {},
+    TimeControl? timeControl,
+    int maxPlies = _arenaPlyLimit,
+    CancelToken? cancellation,
+    void Function(PieceColor side, int whiteMs, int blackMs)? onTurn,
   }) async {
     final effectiveLog = backendLog ?? this.backendLog ?? currentBackendLog;
     effectiveLog.debug(
@@ -492,10 +536,14 @@ class ArenaRunner {
         infraFailure: 'agent config missing from the roster snapshot',
       );
     }
-    bool cancelled() => isCancelled?.call() ?? false;
+    bool cancelled() =>
+        cancellation?.isCancelled == true || (isCancelled?.call() ?? false);
     DateTime now() => (clock ?? DateTime.now)();
     final runner = chaosRunner ?? const AgentRunner();
-    var board = VariantBoard.fromStandard(Position.initial());
+    var board = startingBoard ?? VariantBoard.fromStandard(Position.initial());
+    final control = timeControl ?? _arenaClock(config);
+    final turnClock = ChessClock.fromTimeControl(control);
+    final delayMs = control.delayMs ?? 0;
     final pending = <PendingTurn>[];
     final initialBoard = board;
     final variantPlies = <VariantPlyRecord>[];
@@ -539,10 +587,6 @@ class ArenaRunner {
         reason = 'cancelled';
         break;
       }
-      if (ply >= 200) {
-        reason = 'maxMoves';
-        break;
-      }
       final over = ChaoticRules.gameOver(board);
       if (over.over) {
         outcome = over.winner == null
@@ -551,62 +595,128 @@ class ArenaRunner {
         reason = over.reason;
         break;
       }
+      if (ply >= maxPlies) {
+        outcome = '1/2-1/2';
+        reason = 'maxMoves';
+        break;
+      }
       final moverColor = board.sideToMove;
+      final side = moverColor.isWhite ? 'w' : 'b';
       final backend = moverColor.isWhite ? white : black;
-      final attempts = _variantAttempts(board);
-      if (attempts.isEmpty) {
+      final humanTurn = humanTurns[moverColor];
+      final attempts = humanTurn == null
+          ? _variantAttempts(board)
+          : const <String>[];
+      if (humanTurn == null && attempts.isEmpty) {
         reason = 'noAttempts';
         break;
       }
       final turnSeed = _turnSeed(seed, ply);
-      final provider = await turnProviderFactory(
-        backend,
-        attempts,
-        seed: turnSeed,
-        phrase: '${backend.name} move',
-      );
-      AgentTurnResult? result;
-      final promptState = _variantPromptState(board);
-      try {
-        result = await runner.runTurn(
-          backend,
-          AgentTurnRequest(
-            positionFenOrJson: jsonEncode(board.toJson()),
-            legalMovesUci: attempts,
-            boardText: promptState.board,
-            castlingRights: promptState.castling,
-            enPassantTarget: promptState.enPassant,
-            mode: 'chaotic',
-            color: moverColor.isWhite ? 'w' : 'b',
-            // Intent-first: any well-formed attempt reaches the interpreter;
-            // the prompt never showed a legal-move list to begin with.
-            acceptAnyMove: true,
-          ),
-          seed: turnSeed,
-          providerOverride: provider,
-        );
-      } catch (error, stackTrace) {
-        // Runner internals only; treated as provider error. Log the failure
-        // so a genuine runner bug is distinguishable from a provider outage
-        // in the stats (both degrade to the same seeded fallback below).
-        result = null;
-        effectiveLog.error(
-          'arena chaotic turn failed kind=providerError ply=$ply — '
-          'degrading to a seeded fallback attempt',
-          tag: 'arena-chaos',
-          gameId: pairing.gameId,
-          tournamentId: config.id,
-          error: error,
-          stackTrace: stackTrace,
-        );
-      } finally {
-        _closeProvider(provider);
+      final stopwatch = Stopwatch()..start();
+      final turnCancellation = cancellation ?? CancelToken();
+      onTurn?.call(moverColor, turnClock.remainingW, turnClock.remainingB);
+      final remaining = turnClock.remaining(side) + delayMs;
+      Future<T> withinTime<T>(Future<T> turn) =>
+          control.type == TimeControlType.none
+          ? turn
+          : turn.timeout(Duration(milliseconds: math.max(0, remaining)));
+
+      Future<AgentTurnResult?> agentTurn() async {
+        LlmProvider? provider;
+        try {
+          provider = backend.providerId == ProviderId.stockfish
+              ? await chaoticStockfishMoveProvider(
+                  board,
+                  attempts,
+                  elo: backend.stockfishElo,
+                  seed: turnSeed,
+                )
+              : await turnProviderFactory(
+                  backend,
+                  attempts,
+                  seed: turnSeed,
+                  phrase: '${backend.name} move',
+                );
+          if (turnCancellation.isCancelled) return null;
+          final promptState = _variantPromptState(board);
+          return await runner.runTurn(
+            backend,
+            AgentTurnRequest(
+              positionFenOrJson: jsonEncode(board.toJson()),
+              legalMovesUci: attempts,
+              boardText: promptState.board,
+              castlingRights: promptState.castling,
+              enPassantTarget: promptState.enPassant,
+              mode: 'chaotic',
+              color: side,
+              acceptAnyMove: true,
+              timersMs: {
+                if (control.type != TimeControlType.none) ...{
+                  'white': turnClock.remainingW,
+                  'black': turnClock.remainingB,
+                },
+              },
+            ),
+            seed: turnSeed,
+            providerOverride: provider,
+            cancelToken: turnCancellation,
+          );
+        } catch (error, stackTrace) {
+          effectiveLog.error(
+            'arena chaotic turn failed kind=providerError ply=$ply — '
+            'degrading to a seeded fallback attempt',
+            tag: 'arena-chaos',
+            gameId: pairing.gameId,
+            tournamentId: config.id,
+            error: error,
+            stackTrace: stackTrace,
+          );
+          return null;
+        } finally {
+          if (provider != null) _closeProvider(provider);
+        }
       }
+
+      AgentTurnResult? result;
+      String? humanUci;
+      try {
+        if (humanTurn != null) {
+          humanUci = await withinTime(humanTurn(board));
+        } else {
+          result = await withinTime(agentTurn());
+        }
+      } on TimeoutException {
+        final stopped = cancelled();
+        turnCancellation.cancel();
+        if (stopped) {
+          reason = 'cancelled';
+        } else {
+          outcome = moverColor.isWhite ? '0-1' : '1-0';
+          reason = 'timeout';
+        }
+        break;
+      }
+      if (cancelled() || (humanTurn != null && humanUci == null)) {
+        reason = 'cancelled';
+        break;
+      }
+      turnClock.consume(side, stopwatch.elapsedMilliseconds, delayMs: delayMs);
+      if (turnClock.isFlagged(side)) {
+        outcome = moverColor.isWhite ? '0-1' : '1-0';
+        reason = 'timeout';
+        break;
+      }
+      turnClock.consume(side, 0, incrementMs: control.incrementMs ?? 0);
       final colorName = moverColor.isWhite ? 'white' : 'black';
       var attemptUci = '';
       String? phrase;
       var wasFallback = false;
-      if (result != null && result.isSuccess && result.selectedMove != null) {
+      if (humanUci != null) {
+        attemptUci = humanUci;
+        pending.add(PendingTurn.human(mode: config.mode));
+      } else if (result != null &&
+          result.isSuccess &&
+          result.selectedMove != null) {
         attemptUci = result.selectedMove!.uci;
         phrase = result.selectedMove!.phrase;
         pending.add(
@@ -671,7 +781,9 @@ class ArenaRunner {
         phrase: phrase ?? '',
         rawToolArgsJson: rawTool.rawToolArgsJson,
         rawToolCallJson: rawTool.rawToolCallJson,
-        source: wasFallback
+        source: humanUci != null
+            ? VariantAttemptSource.human
+            : wasFallback
             ? VariantAttemptSource.fallback
             : VariantAttemptSource.model,
       );
@@ -1105,6 +1217,18 @@ class ArenaRunner {
       }
     }
     return out;
+  }
+
+  TimeControl _arenaClock(
+    TournamentConfig config, {
+    TimeControl fallback = const TimeControl.none(),
+  }) {
+    final json = config.timeControlJson;
+    if (json.isEmpty) return fallback;
+    return TimeControl.fromJson({
+      ...json,
+      'type': json['type'] ?? json['kind'],
+    });
   }
 
   /// Maps an outcome/reason pair to a scheduler result.

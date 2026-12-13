@@ -14,9 +14,10 @@ import 'package:llm_chess_arena/src/storage/secure_key_store.dart'
 import 'package:llm_chess_arena/src/ui/backend_bridge.dart'
     show connectionTesterProvider;
 import 'package:llm_chess_arena/src/ui/screens/agent_setup_screen.dart'
-    show AgentSetupScreen, kAgentProviders;
+    show AgentSetupScreen, agentProviderLabel, kAgentProviders;
 import 'package:llm_chess_arena/src/ui/ui_models.dart'
     show AgentConfig, AgentListStore, agentListProvider;
+
 import '../support/arena_test_harness.dart' as harness;
 import '../support/semantics_invariants.dart'
     show expectSemanticsTreeInvariants;
@@ -27,11 +28,9 @@ import '../support/semantics_invariants.dart'
 
 /// Default provider overrides used by every test in this suite.
 List<Override> _defaultOverrides() => <Override>[
-      ...harness.fakeOverrides(),
-      connectionTesterProvider.overrideWithValue(
-        (_, {inlineSecret}) async => true,
-      ),
-    ];
+  ...harness.fakeOverrides(),
+  connectionTesterProvider.overrideWithValue((_, {inlineSecret}) async => true),
+];
 
 /// Deterministic fake store: a secret exists for every ref and deletes
 /// succeed. Lets the screen render the "stored key" indicator (edit mode
@@ -75,13 +74,15 @@ class _FailingReadKeyStore extends _StoredKeyStore {
 
 /// An [AgentListStore] with exactly one agent carrying an [apiKeyRef].
 AgentListStore _storeWithStoredKey() => AgentListStore(seedDemos: false)
-  ..upsertAgent(AgentConfig(
-    id: 'edit-id',
-    name: 'Edit Me',
-    provider: 'openai',
-    model: 'gpt-4o',
-    apiKeyRef: 'ref-1',
-  ));
+  ..upsertAgent(
+    AgentConfig(
+      id: 'edit-id',
+      name: 'Edit Me',
+      provider: 'openai',
+      model: 'gpt-4o',
+      apiKeyRef: 'ref-1',
+    ),
+  );
 
 Future<void> _pumpSetup(
   WidgetTester tester, {
@@ -119,21 +120,20 @@ Future<void> _pumpSetup(
 // ===================================================================
 
 void main() {
-
   // --- List + entry point --------------------------------------------------
 
   group('list and entry point (§6.10)', () {
-    testWidgets(
-        'empty state shown when no agents exist in AgentListStore',
-        (tester) async {
+    testWidgets('empty state shown when no agents exist in AgentListStore', (
+      tester,
+    ) async {
       await _pumpSetup(tester, overrides: _defaultOverrides());
       expect(find.text('New agent'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets(
-        'create mode (agentId=null) shows blank/default form fields',
-        (tester) async {
+    testWidgets('create mode (agentId=null) shows blank/default form fields', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       // Form should render without errors; display name starts empty
       final textFields = find.byType(TextFormField);
@@ -141,15 +141,17 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('form shows "New agent" title in create mode (agentId=null)',
-        (tester) async {
+    testWidgets('form shows "New agent" title in create mode (agentId=null)', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       expect(find.text('New agent'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('form shows "Edit agent" title in edit mode (agentId set)',
-        (tester) async {
+    testWidgets('form shows "Edit agent" title in edit mode (agentId set)', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: 'test-agent-id');
       expect(find.text('Edit agent'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -159,9 +161,9 @@ void main() {
   // --- Form fields ---------------------------------------------------------
 
   group('form fields (§6.10)', () {
-    testWidgets(
-        'Display name TextFormField exists and accepts text input',
-        (tester) async {
+    testWidgets('Display name TextFormField exists and accepts text input', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       final displayNameField = find.byType(TextFormField).first;
       expect(displayNameField, findsOneWidget);
@@ -171,21 +173,23 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('provider dropdown lists all kAgentProviders values',
-        (tester) async {
+    testWidgets('provider dropdown lists all kAgentProviders values', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       final dropdown = find.byType(DropdownButtonFormField<String>);
       expect(dropdown, findsOneWidget);
       await tester.tap(dropdown);
       await tester.pump(const Duration(milliseconds: 300));
       for (final provider in kAgentProviders) {
-        expect(find.text(provider), findsWidgets);
+        expect(find.text(agentProviderLabel(provider)), findsWidgets);
       }
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('model id TextFormField exists with placeholder',
-        (tester) async {
+    testWidgets('model id TextFormField exists with placeholder', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       expect(find.textContaining('gpt-4o'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -195,50 +199,69 @@ void main() {
   // --- Provider switch updates model field ----------------------------------
 
   group('provider switch updates model field (§6.10)', () {
-    testWidgets(
-        'switching provider dropdown updates selection and does not crash',
-        (tester) async {
-      await _pumpSetup(tester, agentId: null);
-      final dropdown = find.byType(DropdownButtonFormField<String>);
-      expect(dropdown, findsOneWidget);
-      await tester.tap(dropdown);
-      await tester.pump(const Duration(milliseconds: 300));
+    testWidgets('Stockfish switches the editor to playing strength', (
+      tester,
+    ) async {
+      await _pumpSetup(tester);
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stockfish').last);
+      await tester.pumpAndSettle();
 
-      // Dropdown popup renders its items; verify at least one is visible.
-      // DropdownMenuItem isn't always directly findable after tap —
-      // instead confirm no exception was thrown during the interaction.
-      expect(tester.takeException(), isNull);
+      expect(find.text('Playing strength'), findsOneWidget);
+      expect(find.text('Check engine'), findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-api-endpoint')), findsNothing);
+      expect(find.byKey(const ValueKey('agent-model-id')), findsNothing);
+      expect(find.byKey(const ValueKey('agent-api-key')), findsNothing);
     });
+
+    testWidgets(
+      'switching provider dropdown updates selection and does not crash',
+      (tester) async {
+        await _pumpSetup(tester, agentId: null);
+        final dropdown = find.byType(DropdownButtonFormField<String>);
+        expect(dropdown, findsOneWidget);
+        await tester.tap(dropdown);
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // Dropdown popup renders its items; verify at least one is visible.
+        // DropdownMenuItem isn't always directly findable after tap —
+        // instead confirm no exception was thrown during the interaction.
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   // --- Temperature slider --------------------------------------------------
 
   group('temperature slider (§6.10)', () {
     testWidgets(
-        'Temperature label shows current value and slider responds to drag',
-        (tester) async {
-      await _pumpSetup(tester, agentId: null);
-      // Slider should be present with min=0, max=2, divisions=40
-      final slider = find.byType(Slider);
-      expect(slider, findsOneWidget);
+      'Temperature label shows current value and slider responds to drag',
+      (tester) async {
+        await _pumpSetup(tester, agentId: null);
+        // Slider should be present with min=0, max=2, divisions=40
+        final slider = find.byType(Slider);
+        expect(slider, findsOneWidget);
 
-      // Drag to increase temperature
-      await tester.drag(slider, const Offset(50, 0));
-      await tester.pump();
-      expect(tester.takeException(), isNull);
+        // Drag to increase temperature
+        await tester.drag(slider, const Offset(50, 0));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
 
-      // Drag back
-      await tester.drag(slider, const Offset(-50, 0));
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-    });
+        // Drag back
+        await tester.drag(slider, const Offset(-50, 0));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   // --- Max tokens, system prompt, user prompt template ----------------------
 
   group('additional form fields (§6.10)', () {
-    testWidgets('max tokens TextFormField accepts numeric input',
-        (tester) async {
+    testWidgets('max tokens TextFormField accepts numeric input', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       final maxTokensFields = find.byType(TextFormField);
       // There are multiple TextFormFields; identify max tokens by context.
@@ -250,8 +273,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('system prompt and user prompt template TextFormFields exist',
-        (tester) async {
+    testWidgets('system prompt and user prompt template TextFormFields exist', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       // System prompt has maxLines=4, user template has hintText with moves
       final textFields = find.byType(TextFormField);
@@ -264,19 +288,21 @@ void main() {
   // --- API key section -----------------------------------------------------
 
   group('API key section (§6.10)', () {
-    testWidgets('API key TextField exists with obscureText=true',
-        (tester) async {
+    testWidgets('API key TextField exists with obscureText=true', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
-      final apiKeyField = find.byType(TextFormField).last;
+      final apiKeyField = find.byKey(const ValueKey('agent-api-key'));
       expect(apiKeyField, findsOneWidget);
+      expect(tester.widget<TextField>(apiKeyField).obscureText, isTrue);
       await tester.enterText(apiKeyField, 'secret-key-123');
       await tester.pump();
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets(
-        'lock-status indicator Row renders below the API key field',
-        (tester) async {
+    testWidgets('lock-status indicator Row renders below the API key field', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       // With no pre-stored key, the indicator shows lock_open_outlined
       expect(find.byIcon(Icons.lock_open_outlined), findsOneWidget);
@@ -288,55 +314,58 @@ void main() {
 
   group('clear stored key (§6.10)', () {
     testWidgets(
-        'stored key in edit mode shows locked indicator + Clear action',
-        (tester) async {
-      await _pumpSetup(
-        tester,
-        agentId: 'edit-id',
-        overrides: <Override>[
-          ...harness.fakeOverrides(),
-          agentListProvider.overrideWith((ref) => _storeWithStoredKey()),
-          connectionTesterProvider.overrideWithValue(
-              (_, {inlineSecret}) async => true),
-        ],
-        keyStore: const _StoredKeyStore(),
-      );
-      await tester.pump();
-      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
-      expect(find.byTooltip('Clear stored key'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+      'stored key in edit mode shows locked indicator + Clear action',
+      (tester) async {
+        await _pumpSetup(
+          tester,
+          agentId: 'edit-id',
+          overrides: <Override>[
+            ...harness.fakeOverrides(),
+            agentListProvider.overrideWith((ref) => _storeWithStoredKey()),
+            connectionTesterProvider.overrideWithValue(
+              (_, {inlineSecret}) async => true,
+            ),
+          ],
+          keyStore: const _StoredKeyStore(),
+        );
+        await tester.pump();
+        expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+        expect(find.byTooltip('Clear stored key'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets(
-        'Clear deletes the secret: success hides the stored indicator',
-        (tester) async {
-      await _pumpSetup(
-        tester,
-        agentId: 'edit-id',
-        overrides: <Override>[
-          ...harness.fakeOverrides(),
-          agentListProvider.overrideWith((ref) => _storeWithStoredKey()),
-          connectionTesterProvider.overrideWithValue(
-              (_, {inlineSecret}) async => true),
-        ],
-        keyStore: const _StoredKeyStore(),
-      );
-      await tester.pump();
-      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+      'Clear deletes the secret: success hides the stored indicator',
+      (tester) async {
+        await _pumpSetup(
+          tester,
+          agentId: 'edit-id',
+          overrides: <Override>[
+            ...harness.fakeOverrides(),
+            agentListProvider.overrideWith((ref) => _storeWithStoredKey()),
+            connectionTesterProvider.overrideWithValue(
+              (_, {inlineSecret}) async => true,
+            ),
+          ],
+          keyStore: const _StoredKeyStore(),
+        );
+        await tester.pump();
+        expect(find.byIcon(Icons.lock_outline), findsOneWidget);
 
-      await tester.tap(find.byTooltip('Clear stored key'));
-      await tester.pump();
+        await tester.tap(find.byTooltip('Clear stored key'));
+        await tester.pump();
 
-      // Delete succeeded -> indicator flips to "no key stored" and the
-      // Clear action disappears. No SnackBar is shown on the happy path.
-      expect(find.byIcon(Icons.lock_open_outlined), findsOneWidget);
-      expect(find.byTooltip('Clear stored key'), findsNothing);
-      expect(find.text('Could not clear the stored API key.'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+        // Delete succeeded -> indicator flips to "no key stored" and the
+        // Clear action disappears. No SnackBar is shown on the happy path.
+        expect(find.byIcon(Icons.lock_open_outlined), findsOneWidget);
+        expect(find.byTooltip('Clear stored key'), findsNothing);
+        expect(find.text('Could not clear the stored API key.'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
-    testWidgets(
-        'Clear delete failure: SnackBar shown, stored indicator kept '
+    testWidgets('Clear delete failure: SnackBar shown, stored indicator kept '
         '(no silent swallow)', (tester) async {
       await _pumpSetup(
         tester,
@@ -345,7 +374,8 @@ void main() {
           ...harness.fakeOverrides(),
           agentListProvider.overrideWith((ref) => _storeWithStoredKey()),
           connectionTesterProvider.overrideWithValue(
-              (_, {inlineSecret}) async => true),
+            (_, {inlineSecret}) async => true,
+          ),
         ],
         keyStore: const _FailingDeleteKeyStore(),
       );
@@ -358,8 +388,7 @@ void main() {
 
       // The failure is surfaced exactly like the save path, and the UI
       // never claims the key is gone while the secret is still stored.
-      expect(find.text('Could not clear the stored API key.'),
-          findsOneWidget);
+      expect(find.text('Could not clear the stored API key.'), findsOneWidget);
       expect(find.byIcon(Icons.lock_outline), findsOneWidget);
       expect(find.byTooltip('Clear stored key'), findsOneWidget);
 
@@ -370,46 +399,49 @@ void main() {
     });
 
     testWidgets(
-        'stored-key READ failure: indicator degrades to no-key, the throw '
-        'is contained (logged via dart:developer, never silent)',
-        (tester) async {
-      await _pumpSetup(
-        tester,
-        agentId: 'edit-id',
-        overrides: <Override>[
-          ...harness.fakeOverrides(),
-          agentListProvider.overrideWith((ref) => _storeWithStoredKey()),
-          connectionTesterProvider.overrideWithValue(
-              (_, {inlineSecret}) async => true),
-        ],
-        keyStore: const _FailingReadKeyStore(),
-      );
-      await tester.pump();
+      'stored-key READ failure: indicator degrades to no-key, the throw '
+      'is contained (logged via dart:developer, never silent)',
+      (tester) async {
+        await _pumpSetup(
+          tester,
+          agentId: 'edit-id',
+          overrides: <Override>[
+            ...harness.fakeOverrides(),
+            agentListProvider.overrideWith((ref) => _storeWithStoredKey()),
+            connectionTesterProvider.overrideWithValue(
+              (_, {inlineSecret}) async => true,
+            ),
+          ],
+          keyStore: const _FailingReadKeyStore(),
+        );
+        await tester.pump();
 
-      // Read failure degrades to "no key stored" (the stored-key presence
-      // check cannot render a store-failed state) — lock_open indicator,
-      // no Clear action — and the throw is contained: no widget exception,
-      // no crash. The diagnostic is the dart:developer log, not a banner.
-      expect(find.byIcon(Icons.lock_open_outlined), findsOneWidget);
-      expect(find.byTooltip('Clear stored key'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+        // Read failure degrades to "no key stored" (the stored-key presence
+        // check cannot render a store-failed state) — lock_open indicator,
+        // no Clear action — and the throw is contained: no widget exception,
+        // no crash. The diagnostic is the dart:developer log, not a banner.
+        expect(find.byIcon(Icons.lock_open_outlined), findsOneWidget);
+        expect(find.byTooltip('Clear stored key'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   // --- Test connection button ----------------------------------------------
 
   group('Test Connection (§6.10)', () {
-    testWidgets('Test Connection OutlinedButton exists and is enabled',
-        (tester) async {
+    testWidgets('Test Connection OutlinedButton exists and is enabled', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
-      expect(
-          find.byIcon(Icons.wifi_tethering_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.wifi_tethering_outlined), findsOneWidget);
       expect(find.text('Test connection'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('tapping Test Connection shows success result when testedOk',
-        (tester) async {
+    testWidgets('tapping Test Connection shows success result when testedOk', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       // The connectionTesterProvider override returns true synchronously.
       await tester.tap(find.text('Test connection'));
@@ -419,54 +451,52 @@ void main() {
     });
 
     testWidgets(
-        'Test Connection button shows spinner when testing and stays stable',
-        (tester) async {
-      // Use a moderate delay so the test can verify the intermediate state
-      // without leaving a pending-timer failure.
-      final slowTester =
-          connectionTesterProvider.overrideWithValue((_, {inlineSecret}) async {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        return true;
-      });
+      'Test Connection button shows spinner when testing and stays stable',
+      (tester) async {
+        // Use a moderate delay so the test can verify the intermediate state
+        // without leaving a pending-timer failure.
+        final slowTester = connectionTesterProvider.overrideWithValue((
+          _, {
+          inlineSecret,
+        }) async {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          return true;
+        });
 
-      await _pumpSetup(
-        tester,
-        overrides: <Override>[
-          ...harness.fakeOverrides(),
-          slowTester,
-        ],
-        agentId: null,
-      );
+        await _pumpSetup(
+          tester,
+          overrides: <Override>[...harness.fakeOverrides(), slowTester],
+          agentId: null,
+        );
 
-      // Button starts enabled
-      final testBtn = find.text('Test connection');
-      expect(testBtn, findsOneWidget);
+        // Button starts enabled
+        final testBtn = find.text('Test connection');
+        expect(testBtn, findsOneWidget);
 
-      await tester.tap(testBtn);
-      await tester.pump();
+        await tester.tap(testBtn);
+        await tester.pump();
 
-      // After tap, spinner replaces icon (CircularProgressIndicator appears)
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(tester.takeException(), isNull);
+        // After tap, spinner replaces icon (CircularProgressIndicator appears)
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        expect(tester.takeException(), isNull);
 
-      // Wait for the async operation to settle and clean up timers.
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pump();
-    });
+        // Wait for the async operation to settle and clean up timers.
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump();
+      },
+    );
 
-    testWidgets(
-        'Test Connection failure shows error result', (tester) async {
-      final failingTester =
-          connectionTesterProvider.overrideWithValue((_, {inlineSecret}) async {
+    testWidgets('Test Connection failure shows error result', (tester) async {
+      final failingTester = connectionTesterProvider.overrideWithValue((
+        _, {
+        inlineSecret,
+      }) async {
         return false;
       });
 
       await _pumpSetup(
         tester,
-        overrides: <Override>[
-          ...harness.fakeOverrides(),
-          failingTester,
-        ],
+        overrides: <Override>[...harness.fakeOverrides(), failingTester],
         agentId: null,
       );
 
@@ -476,41 +506,41 @@ void main() {
     });
 
     testWidgets(
-        'Test Connection throwing probe: failure banner shown, the throw '
-        'is contained (logged via dart:developer, never silent)',
-        (tester) async {
-      final throwingTester =
-          connectionTesterProvider.overrideWithValue(
-              (_, {inlineSecret}) async {
-        throw StateError('simulated probe failure');
-      });
+      'Test Connection throwing probe: failure banner shown, the throw '
+      'is contained (logged via dart:developer, never silent)',
+      (tester) async {
+        final throwingTester = connectionTesterProvider.overrideWithValue((
+          _, {
+          inlineSecret,
+        }) async {
+          throw StateError('simulated probe failure');
+        });
 
-      await _pumpSetup(
-        tester,
-        overrides: <Override>[
-          ...harness.fakeOverrides(),
-          throwingTester,
-        ],
-        agentId: null,
-      );
+        await _pumpSetup(
+          tester,
+          overrides: <Override>[...harness.fakeOverrides(), throwingTester],
+          agentId: null,
+        );
 
-      await tester.tap(find.text('Test connection'));
-      await tester.pump();
-      await tester.pump();
+        await tester.tap(find.text('Test connection'));
+        await tester.pump();
+        await tester.pump();
 
-      // The probe throw is contained and reported as the generic failure
-      // banner — no widget exception, no crash, no pending timer. The
-      // diagnostic is the dart:developer log, not the user-facing banner.
-      expect(find.textContaining('Connection failed'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        // The probe throw is contained and reported as the generic failure
+        // banner — no widget exception, no crash, no pending timer. The
+        // diagnostic is the dart:developer log, not the user-facing banner.
+        expect(find.textContaining('Connection failed'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   // --- Save / Create button ------------------------------------------------
 
   group('save / create (§6.10)', () {
-    testWidgets('Save button labelled Save in edit mode, Create in new mode',
-        (tester) async {
+    testWidgets('Save button labelled Save in edit mode, Create in new mode', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: 'edit-id');
       expect(find.text('Save'), findsOneWidget);
 
@@ -519,8 +549,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('saving with empty required fields shows validation snackbar',
-        (tester) async {
+    testWidgets('saving with empty required fields shows validation snackbar', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
 
       // Try to save without filling required fields.
@@ -535,8 +566,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('valid form submission succeeds and shows success snackbar',
-        (tester) async {
+    testWidgets('valid form submission succeeds and shows success snackbar', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
 
       // Fill in all required fields.
@@ -545,14 +577,19 @@ void main() {
 
       // Fill display name (first TextFormField)
       await tester.enterText(
-          find.descendant(of: textFields.at(0), matching: find.byType(EditableText)),
-          'Test Agent');
+        find.descendant(
+          of: textFields.at(0),
+          matching: find.byType(EditableText),
+        ),
+        'Test Agent',
+      );
       await tester.pump();
 
       // Fill model (another TextFormField)
       await tester.enterText(
-          find.descendant(of: textFields.at(1), matching: find.byType(EditableText)),
-          'gpt-4o');
+        find.byKey(const ValueKey('agent-model-id')),
+        'gpt-4o',
+      );
       await tester.pump();
 
       // Tap Save
@@ -563,8 +600,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('saving while already saving (_saving == true) is guarded',
-        (tester) async {
+    testWidgets('saving while already saving (_saving == true) is guarded', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
 
       final saveBtn = find.text('Create');
@@ -584,9 +622,9 @@ void main() {
   // --- Validation messages -------------------------------------------------
 
   group('validation (§6.10)', () {
-    testWidgets(
-        'empty name blocks save and shows validation message',
-        (tester) async {
+    testWidgets('empty name blocks save and shows validation message', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
 
       // Leave name empty (it's blank by default), try to save.
@@ -599,25 +637,27 @@ void main() {
     });
 
     testWidgets(
-        'empty provider and model block save and show validation messages',
-        (tester) async {
-      await _pumpSetup(tester, agentId: null);
+      'empty provider and model block save and show validation messages',
+      (tester) async {
+        await _pumpSetup(tester, agentId: null);
 
-      // Leave all fields blank, try to save.
-      await tester.tap(find.text('Create'));
-      await tester.pump();
+        // Leave all fields blank, try to save.
+        await tester.tap(find.text('Create'));
+        await tester.pump();
 
-      // Should show validation issues via SnackBar.
-      // App remains alive regardless.
-      expect(tester.takeException(), isNull);
-    });
+        // Should show validation issues via SnackBar.
+        // App remains alive regardless.
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   // --- Cancel / back -------------------------------------------------------
 
   group('cancel / back (§6.10)', () {
-    testWidgets('navigating away from unsaved form leaves catalog untouched',
-        (tester) async {
+    testWidgets('navigating away from unsaved form leaves catalog untouched', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
 
       // Fill some fields
@@ -635,8 +675,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('AppBar back button pops the route and disposes properly',
-        (tester) async {
+    testWidgets('AppBar back button pops the route and disposes properly', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
 
       // AppBar should have a Back/Leading button
@@ -668,8 +709,7 @@ void main() {
   // --- Rapid taps safety ---------------------------------------------------
 
   group('rapid taps (§6.10)', () {
-    testWidgets(
-        '10 rapid taps on Create button do not crash', (tester) async {
+    testWidgets('10 rapid taps on Create button do not crash', (tester) async {
       await _pumpSetup(tester, agentId: null);
 
       for (var i = 0; i < 10; i++) {
@@ -683,9 +723,9 @@ void main() {
   // --- Semantics stability -------------------------------------------------
 
   group('semantics (§6.10)', () {
-    testWidgets(
-        'semantics tree invariant stable after rendering form',
-        (tester) async {
+    testWidgets('semantics tree invariant stable after rendering form', (
+      tester,
+    ) async {
       await _pumpSetup(tester, agentId: null);
       expectSemanticsTreeInvariants(tester);
       expect(tester.takeException(), isNull);

@@ -10,11 +10,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'src/app.dart';
 import 'src/diagnostics/backend_log.dart';
+import 'src/storage/local_store.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   // Wire the UI-free backend logging contract to the real sink once at
   // startup; backend code resolves currentBackendLog per-call.
   currentBackendLog = AppLog.current;
-  runApp(const ProviderScope(child: ArenaApp()));
+  runApp(
+    ProviderScope(
+      overrides: [
+        agentListProvider.overrideWith((ref) {
+          final store = LocalAppStore();
+          return AgentListStore(repository: store.init().then((_) => store));
+        }),
+      ],
+      child: const ArenaApp(),
+    ),
+  );
 }

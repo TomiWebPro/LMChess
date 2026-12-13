@@ -181,12 +181,29 @@ class BoardTheme {
     terminal: Color(0xFF5E35B1),
   );
 
+  /// Warm ivory and plum squares for the default game room.
+  static const BoardTheme dusk = BoardTheme(
+    id: 'dusk',
+    name: 'Dusk',
+    lightSquare: Color(0xFFE8CFBB),
+    darkSquare: Color(0xFF785467),
+    coordLabel: Color(0xFF583A4E),
+    selection: Color(0xFF8DA8EA),
+    lastMoveFrom: Color(0xFFF4B365),
+    lastMoveTo: Color(0xFFFFC875),
+    legalDot: Color(0xFF382634),
+    captureRing: Color(0xFF4E263A),
+    check: Color(0xFFDA4C58),
+    terminal: Color(0xFF9264B2),
+  );
+
   /// All built-in board themes in display order.
   static const List<BoardTheme> builtins = <BoardTheme>[
     classic,
     midnight,
     forest,
     sepia,
+    dusk,
   ];
 
   /// Looks up a built-in theme by [id], returning [fallback] when unknown.

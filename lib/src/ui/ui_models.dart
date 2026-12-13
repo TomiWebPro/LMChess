@@ -26,6 +26,9 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../diagnostics/app_log.dart';
+import '../storage/repository.dart';
+
 /// Named routes for the app shell and deep links.
 class ArenaRoutes {
   /// Home dashboard (retired; kept for deep-link compatibility).
@@ -67,6 +70,7 @@ class AgentConfig {
     required this.name,
     required this.provider,
     required this.model,
+    this.baseUrl,
     this.temperature = 0.7,
     this.maxTokens = 1024,
     this.systemPrompt = '',
@@ -87,6 +91,9 @@ class AgentConfig {
 
   /// Model id (`'gpt-4o'`, ...).
   String model;
+
+  /// Optional API endpoint override.
+  final String? baseUrl;
 
   /// Sampling temperature 0..2.
   double temperature;
@@ -114,13 +121,56 @@ class AgentConfig {
   int stockfishElo;
 
   /// One-line `provider/model` summary for cards and dropdowns.
-  String get summary => '$provider/$model';
+  String get summary => provider == 'stockfish'
+      ? 'Stockfish · Elo $stockfishElo'
+      : '$provider/$model';
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'provider': provider,
+    'model': model,
+    if (baseUrl != null) 'baseUrl': baseUrl,
+    'temperature': temperature,
+    'maxTokens': maxTokens,
+    'systemPrompt': systemPrompt,
+    'userPromptTemplate': userPromptTemplate,
+    if (apiKeyRef != null) 'apiKeyRef': apiKeyRef,
+    'stockfishElo': stockfishElo,
+    'createdAt': createdAt.toIso8601String(),
+  };
+
+  factory AgentConfig.fromJson(String id, Map<String, Object?> json) {
+    String? string(String name) => switch (json[name]) {
+      final String value => value,
+      _ => null,
+    };
+    num? number(String name) => switch (json[name]) {
+      final num value when value.isFinite => value,
+      _ => null,
+    };
+    return AgentConfig(
+      id: id,
+      name: string('name') ?? id,
+      provider: string('provider') ?? string('providerId') ?? 'demo',
+      model: string('model') ?? '',
+      baseUrl: string('baseUrl'),
+      temperature: number('temperature')?.toDouble() ?? 0.7,
+      maxTokens: number('maxTokens')?.toInt() ?? 1024,
+      systemPrompt: string('systemPrompt') ?? '',
+      userPromptTemplate:
+          string('userPromptTemplate') ?? string('customInstructions') ?? '',
+      apiKeyRef: string('apiKeyRef'),
+      stockfishElo: number('stockfishElo')?.toInt() ?? 1500,
+      createdAt: DateTime.tryParse(string('createdAt') ?? ''),
+    );
+  }
 
   /// Copies with selective overrides.
   AgentConfig copyWith({
     String? name,
     String? provider,
     String? model,
+    String? baseUrl,
     double? temperature,
     int? maxTokens,
     String? systemPrompt,
@@ -133,6 +183,7 @@ class AgentConfig {
       name: name ?? this.name,
       provider: provider ?? this.provider,
       model: model ?? this.model,
+      baseUrl: baseUrl ?? this.baseUrl,
       temperature: temperature ?? this.temperature,
       maxTokens: maxTokens ?? this.maxTokens,
       systemPrompt: systemPrompt ?? this.systemPrompt,
@@ -163,13 +214,10 @@ class AgentConfig {
   }
 }
 
-/// In-memory agent catalog with two seeded demo agents.
-///
-/// The seeds keep selectors and watch rooms usable before the backend is
-/// wired; remove them once persistent storage lands.
+/// Live agent catalog with optional local persistence.
 class AgentListStore extends ChangeNotifier {
   /// Creates the store, seeding two demo agents when [seedDemos] is true.
-  AgentListStore({bool seedDemos = true}) {
+  AgentListStore({bool seedDemos = true, Future<AppRepository>? repository}) {
     if (seedDemos) {
       _agents.addAll(<AgentConfig>[
         AgentConfig(
@@ -177,20 +225,89 @@ class AgentListStore extends ChangeNotifier {
           name: 'Demo White',
           provider: 'demo',
           model: 'demo-1',
-          systemPrompt: 'You play White. Prefer classical openings.',
+          systemPrompt: 'Prefer classical openings.',
         ),
         AgentConfig(
           id: 'demo-black',
           name: 'Demo Black',
           provider: 'demo',
           model: 'demo-1',
-          systemPrompt: 'You play Black. Prefer counterplay.',
+          systemPrompt: 'Prefer counterplay.',
         ),
       ]);
+    }
+    if (repository != null) {
+      isLoading = true;
+      _ready = _restore(repository);
     }
   }
 
   final List<AgentConfig> _agents = <AgentConfig>[];
+  static const _demoIds = {'demo-white', 'demo-black'};
+  Future<void>? _ready;
+  AppRepository? _repository;
+  bool _disposed = false;
+  bool isLoading = false;
+  bool storageUnavailable = false;
+
+  Future<void> _restore(Future<AppRepository> opening) async {
+    try {
+      final repository = await opening;
+      final saved = await repository.listAgents();
+      if (_disposed) return;
+      for (final entry in saved.entries) {
+        _agents.removeWhere((agent) => agent.id == entry.key);
+        if (entry.value['deleted'] != true) {
+          final agent = AgentConfig.fromJson(entry.key, entry.value);
+          // Normalize only the original bundled prompts in saved demo agents.
+          final prompt = switch ((agent.id, agent.systemPrompt)) {
+            ('demo-white', 'You play White. Prefer classical openings.') =>
+              'Prefer classical openings.',
+            ('demo-black', 'You play Black. Prefer counterplay.') =>
+              'Prefer counterplay.',
+            _ => agent.systemPrompt,
+          };
+          _agents.add(agent.copyWith(systemPrompt: prompt));
+        }
+      }
+      _repository = repository;
+    } catch (error, stackTrace) {
+      storageUnavailable = true;
+      AppLog.current.warning(
+        'Could not load saved agents',
+        tag: 'agents',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } finally {
+      isLoading = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> saveAgent(AgentConfig agent) async {
+    await _ready;
+    if (storageUnavailable) throw StateError('Agent storage unavailable');
+    await _repository?.saveAgent(agent.id, agent.toJson());
+    if (!_disposed) upsertAgent(agent);
+  }
+
+  Future<void> deleteAgent(String id) async {
+    await _ready;
+    if (storageUnavailable) throw StateError('Agent storage unavailable');
+    if (_demoIds.contains(id)) {
+      await _repository?.saveAgent(id, {'deleted': true});
+    } else {
+      await _repository?.deleteAgent(id);
+    }
+    if (!_disposed) removeAgent(id);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   /// All agents, unmodifiable.
   List<AgentConfig> get agents => List<AgentConfig>.unmodifiable(_agents);

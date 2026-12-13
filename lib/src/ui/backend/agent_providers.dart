@@ -14,6 +14,8 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:http/http.dart' as http;
+
 import '../../diagnostics/app_log.dart';
 
 import '../../agent/agent_config.dart' as agent_backend;
@@ -24,6 +26,7 @@ import '../../llm/openai_provider.dart';
 import '../../llm/provider.dart';
 import '../../llm/tool_schema.dart';
 import '../../llm/validation.dart';
+import '../../stockfish/stockfish_move.dart';
 import '../../storage/secure_key_store.dart';
 import '../ui_models.dart' as ui;
 
@@ -37,13 +40,13 @@ export '../../llm/tool_schema.dart' show uciToMoveToolCall;
 /// `'gemini'` → gemini, `'ollama'` → ollama, `'stockfish'` → stockfish
 /// (embedded engine, Elo-capped), `'mock'`/`'demo'` → mock
 /// (`'demo'` is the legacy UI seed alias — no keys required),
-/// `'custom'` → openai (custom endpoints are
-/// OpenAI-compatible; the base URL lives with the storage layer, so this
-/// is a keyless probe until that wiring lands). Anything else → mock so
-/// every screen stays usable with zero configuration.
+/// `'custom'`, `'openrouter'`, and `'opencode-go'` use Chat Completions.
 ProviderId providerIdFor(String provider) {
   switch (provider.trim().toLowerCase()) {
     case 'openai':
+    case 'custom':
+    case 'openrouter':
+    case 'opencode-go':
       return ProviderId.openai;
     case 'anthropic':
       return ProviderId.anthropic;
@@ -56,11 +59,45 @@ ProviderId providerIdFor(String provider) {
     case 'mock':
     case 'demo':
       return ProviderId.mock;
-    case 'custom':
-      return ProviderId.openai;
     default:
       return ProviderId.mock;
   }
+}
+
+/// API root prefilled by each preset. Custom endpoints start blank.
+String? defaultAgentEndpoint(String provider) => switch (provider) {
+  'opencode-go' => openCodeGoBaseUrl,
+  'openrouter' => 'https://openrouter.ai/api/v1',
+  'custom' => null,
+  _ => switch (providerIdFor(provider)) {
+    ProviderId.mock || ProviderId.stockfish => null,
+    final id => agent_backend.defaultBaseUrls[id],
+  },
+};
+
+/// Converts a pasted request URL to the root expected by its adapter.
+String? normalizeAgentEndpoint(String provider, String? endpoint) {
+  final raw = endpoint?.trim().replaceFirst(RegExp(r'/+$'), '');
+  if (raw == null || raw.isEmpty) return null;
+  final suffix = switch (providerIdFor(provider)) {
+    ProviderId.openai ||
+    ProviderId.ollama => RegExp(r'/(?:chat/completions|models)$'),
+    ProviderId.anthropic => RegExp(r'/v1(?:/messages|/models)?$'),
+    ProviderId.gemini => RegExp(r'/v1beta(?:/models(?:/[^/]+)?)?$'),
+    _ => null,
+  };
+  final uri = Uri.tryParse(raw);
+  if (uri == null || !uri.hasAuthority || uri.hasQuery || uri.hasFragment) {
+    return raw;
+  }
+  if (provider == 'opencode-go' &&
+      uri.host == 'opencode.ai' &&
+      (uri.path == '/inference/go' || uri.path == '/inference/go/v1')) {
+    return openCodeGoBaseUrl;
+  }
+  return suffix == null || !suffix.hasMatch(uri.path)
+      ? raw
+      : uri.replace(path: uri.path.replaceFirst(suffix, '')).toString();
 }
 
 /// Converts a UI-layer [ui.AgentConfig] to the domain agent config.
@@ -75,15 +112,20 @@ ProviderId providerIdFor(String provider) {
 /// [resolveTurnProvider] (or [agent_backend.resolveApiKey]); the secret
 /// itself never touches the config or any log.
 agent_backend.AgentConfig toBackendAgent(ui.AgentConfig agent) {
+  final providerId = providerIdFor(agent.provider);
   return agent_backend.AgentConfig(
     id: agent.id,
     name: agent.name,
-    providerId: providerIdFor(agent.provider),
-    model:
-        agent.model.isEmpty &&
-            agent.provider.trim().toLowerCase() == 'stockfish'
-        ? 'stockfish-elo${agent.stockfishElo}'
-        : agent.model,
+    providerId: providerId,
+    baseUrl:
+        normalizeAgentEndpoint(agent.provider, agent.baseUrl) ??
+        defaultAgentEndpoint(agent.provider),
+    model: switch (providerId) {
+      ProviderId.stockfish when pawnFallbackEnabled => 'pawn-1m',
+      ProviderId.stockfish when agent.model.isEmpty =>
+        'stockfish-elo${agent.stockfishElo}',
+      _ => agent.model,
+    },
     temperature: agent.temperature,
     maxTokens: agent.maxTokens,
     timeoutMs: 30000,
@@ -273,29 +315,39 @@ Future<bool> testAgentConnection(
   ui.AgentConfig uiAgent,
   SecureKeyStore keyStore, {
   String? inlineSecret,
+  http.Client? httpClient,
 }) async {
-  final backend = toBackendAgent(uiAgent);
-  final secret = (inlineSecret != null && inlineSecret.isNotEmpty)
-      ? inlineSecret
-      : await agent_backend.resolveApiKey(
-          backend,
-          SecureKeyReaderAdapter(keyStore),
-        );
-  final provider = agent_backend.createProvider(
-    backend,
-    apiKeyResolver: (_) => secret,
-  );
+  var backend = toBackendAgent(uiAgent);
+  LlmProvider? provider;
   try {
+    if (backend.providerId == ProviderId.stockfish) {
+      return await gameplayEngineAvailable();
+    }
+    if (agent_backend.validateBaseUrl(backend.baseUrl).isNotEmpty) return false;
+    if (inlineSecret != null && inlineSecret.isNotEmpty) {
+      backend = backend.copyWith(apiKeyRef: 'connection-test');
+    }
+    final secret = inlineSecret != null && inlineSecret.isNotEmpty
+        ? inlineSecret
+        : await agent_backend.resolveApiKey(
+            backend,
+            SecureKeyReaderAdapter(keyStore),
+          );
+    provider = agent_backend.createProvider(
+      backend,
+      apiKeyResolver: (_) => secret,
+      httpClient: httpClient,
+    );
     return await provider.testConnection();
   } catch (error) {
     AppLog.current.warning(
-      'testAgentConnection: probe failed for ${provider.id} — reporting '
+      'testAgentConnection: probe failed for ${backend.providerId} — reporting '
       'false',
       tag: 'connection-tester',
       error: error,
     );
     return false;
   } finally {
-    closeProvider(provider);
+    if (provider != null) closeProvider(provider);
   }
 }

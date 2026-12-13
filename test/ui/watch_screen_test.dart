@@ -115,8 +115,9 @@ Future<void> _openSetup(WidgetTester tester) async {
 /// header) only exists once the controller stops changing.
 Future<void> _selectTab(WidgetTester tester, String name) async {
   await tester.tap(find.text(name));
-  final controller =
-      DefaultTabController.of(tester.element(find.byType(TabBar)));
+  final tabBar = find.byType(TabBar);
+  final controller = tester.widget<TabBar>(tabBar).controller ??
+      DefaultTabController.of(tester.element(tabBar));
   for (var i = 0; i < 20 && controller.indexIsChanging; i++) {
     await tester.pump(const Duration(milliseconds: 300));
   }
@@ -167,8 +168,7 @@ void main() {
       await tester.tap(_stopControl());
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      // Terminal: Start returns.
-      expect(_startControl(), findsOneWidget);
+      expect(find.byKey(const ValueKey('play-new-game-button')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -204,15 +204,20 @@ void main() {
       await _pumpWatch(tester, overrides: _catalogOverrides());
       await tester.tap(_startControl());
       await tester.pump();
+      final setup = find.byKey(const ValueKey<String>('game-setup-button'));
+      final centerline = tester.getCenter(setup).dy;
+      for (final tooltip in ['Flip board', 'Pause', 'Stop']) {
+        expect(tester.getCenter(find.byTooltip(tooltip)).dy,
+            closeTo(centerline, 0.01));
+      }
       await _showMovesTab(tester);
       await _waitForMoves(tester, 1);
       expect(_moveCount(tester), greaterThan(0));
       await tester.tap(_stopControl());
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      // Terminal: Start returns and the result is a dialog, not a banner.
-      expect(_startControl(), findsOneWidget);
-      expect(find.text('Game over'), findsOneWidget);
+      expect(find.byKey(const ValueKey('play-new-game-button')), findsOneWidget);
+      expect(find.text('Game stopped'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -252,7 +257,7 @@ void main() {
       await tester.tap(_stopControl());
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      expect(_startControl(), findsOneWidget);
+      expect(find.byKey(const ValueKey('play-new-game-button')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
@@ -554,9 +559,10 @@ void main() {
       await tester.tap(_stopControl());
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      // Terminal: Start returns; game-over is a dialog, not a chip/banner.
-      expect(find.text('Start'), findsOneWidget);
-      expect(find.text('Game over'), findsOneWidget);
+      // The completed game offers review and a fresh game.
+      expect(find.byKey(const ValueKey('game-review-button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('play-new-game-button')), findsOneWidget);
+      expect(find.text('Game stopped'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

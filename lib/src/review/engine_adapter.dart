@@ -70,11 +70,11 @@ class EvalResult {
     required this.source,
     this.supported = true,
   }) : assert(
-          source == EngineSources.heuristic ||
-              source == EngineSources.wintrChess ||
-              source == EngineSources.stockfishUci,
-          'EvalResult.source must be a known EngineSources value',
-        );
+         source == EngineSources.heuristic ||
+             source == EngineSources.wintrChess ||
+             source == EngineSources.stockfishUci,
+         'EvalResult.source must be a known EngineSources value',
+       );
 
   /// Convenience constructor for unsupported positions.
   factory EvalResult.unsupported(String source) =>
@@ -82,12 +82,12 @@ class EvalResult {
 
   /// Serializes with stable field ordering.
   Map<String, Object?> toJson() => <String, Object?>{
-        'scoreCp': scoreCp,
-        'bestMoveUci': bestMoveUci,
-        'depth': depth,
-        'source': source,
-        'supported': supported,
-      };
+    'scoreCp': scoreCp,
+    'bestMoveUci': bestMoveUci,
+    'depth': depth,
+    'source': source,
+    'supported': supported,
+  };
 }
 
 /// Canonical [EvalResult.source] values.
@@ -198,8 +198,7 @@ class HeuristicEvaluator implements PositionEvaluator {
         if (value == null) continue; // ignore unknown glyphs
         final isWhite = ch == ch.toUpperCase();
         // Central 4x4 (files c–f, ranks 3–6 => rows 2..5 in FEN order).
-        final central =
-            file >= 2 && file <= 5 && r >= 2 && r <= 5;
+        final central = file >= 2 && file <= 5 && r >= 2 && r <= 5;
         var bonus = 0;
         if (central) bonus = lower == 'p' ? 3 : 2;
         final signed = (value + bonus) * (isWhite ? 1 : -1);
@@ -218,16 +217,82 @@ class HeuristicEvaluator implements PositionEvaluator {
 /// Must stay well above the `> 500` super-blunder threshold.
 const int mateScoreBase = 100000;
 
-/// Side-to-move-relative score parsed from one UCI `info` line.
-class _InfoScore {
-  /// Search depth the score was reported at.
-  final int depth;
+/// An evaluator that can search one specified move from the root position.
+abstract interface class RootMoveEvaluator implements PositionEvaluator {
+  Future<EvalResult> evaluateMove(String fen, String uci);
+}
 
-  /// Score in centipawns, side-to-move-relative.
-  final int scoreStm;
+/// Recognizes coordinates and optional promotion suffix used by UCI.
+bool isUciMove(String move) =>
+    RegExp(r'^[a-h][1-8][a-h][1-8][qrbn]?$').hasMatch(move);
 
-  /// Creates a parsed score.
-  const _InfoScore(this.depth, this.scoreStm);
+/// Returns the input when it is a standard FEN string, else null.
+///
+/// Variant JSON (starts with `{`) is never forwarded to the engine.
+String? extractUciFen(String input) {
+  final trimmed = input.trim();
+  if (trimmed.isEmpty ||
+      trimmed.startsWith('{') ||
+      trimmed.contains(RegExp(r'[\r\n]'))) {
+    return null;
+  }
+  // Minimal FEN shape check: placement + side-to-move fields.
+  final fields = trimmed.split(RegExp(r'\s+'));
+  if (fields.length < 2) return null;
+  if (!fields[0].contains('/') || fields[0].split('/').length != 8) {
+    return null;
+  }
+  if (fields[1] != 'w' && fields[1] != 'b') return null;
+  return trimmed;
+}
+
+/// Reads the side-to-move field of a validated FEN.
+bool uciWhiteToMove(String fen) => fen.split(RegExp(r'\s+'))[1] == 'w';
+
+/// Parses `score cp|mate` plus `depth` from an `info` line.
+///
+/// Tokenizes the whole line before deciding, so `depth` is picked up
+/// wherever it appears (UCI does not guarantee `depth` precedes `score`).
+/// Bound-only scores (`... score cp X upperbound|lowerbound`) are not
+/// exact and are skipped rather than reported as if decisive. Returns the
+/// score side-to-move-relative with its depth, or null when the line
+/// carries no usable exact score.
+({int depth, int scoreStm})? parseUciInfoScore(String line) {
+  final tokens = line.split(RegExp(r'\s+'));
+  var depth = 0;
+  int? cpScore;
+  int? mateScore;
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i] == 'depth' && i + 1 < tokens.length) {
+      depth = int.tryParse(tokens[i + 1]) ?? depth;
+    } else if (tokens[i] == 'score' && i + 2 < tokens.length) {
+      final kind = tokens[i + 1];
+      final value = int.tryParse(tokens[i + 2]);
+      if (value == null) continue;
+      // A bounded score is not exact; ignore it instead of presenting a
+      // bound as the search result.
+      final bound = i + 3 < tokens.length ? tokens[i + 3] : null;
+      if (bound == 'upperbound' || bound == 'lowerbound') continue;
+      if (kind == 'cp') {
+        cpScore = value;
+      } else if (kind == 'mate') {
+        mateScore = value;
+      }
+    }
+  }
+  if (cpScore != null) return (depth: depth, scoreStm: cpScore);
+  if (mateScore != null) {
+    // Mate-in-m favors the side to move when m > 0. Clamp the magnitude
+    // at 0: absurd mate distances (|m| > 1000) must never flip the sign
+    // of the anchor. The sign still tracks the mating side.
+    final magnitude = (mateScoreBase - 100 * mateScore.abs()).clamp(
+      0,
+      mateScoreBase,
+    );
+    final signed = mateScore > 0 ? magnitude : -magnitude;
+    return (depth: depth, scoreStm: signed);
+  }
+  return null;
 }
 
 /// Generic UCI engine child-process adapter.
@@ -253,9 +318,8 @@ class _InfoScore {
 /// Variant JSON input yields `supported: false` — a standard engine must
 /// never silently score a mutated position as if it were legal chess.
 ///
-/// Desktop-only: `dart:io` processes are unavailable on Flutter Web;
-/// callers must fall back to [HeuristicEvaluator] there.
-class UciEngineAdapter implements PositionEvaluator {
+/// Native transport. Browser review uses a worker with the same UCI protocol.
+class UciEngineAdapter implements RootMoveEvaluator {
   /// Engine binary path (e.g. `/usr/bin/stockfish`).
   ///
   /// When [executablePathResolver] is set, [connect] calls it first and
@@ -443,25 +507,42 @@ class UciEngineAdapter implements PositionEvaluator {
     String fenOrVariantJson, {
     int? depth,
     Duration timeout = const Duration(seconds: 30),
+  }) => _evaluate(fenOrVariantJson, depth: depth, timeout: timeout);
+
+  @override
+  Future<EvalResult> evaluateMove(String fen, String uci) {
+    if (!isUciMove(uci)) return Future.value(EvalResult.unsupported(source));
+    return _evaluate(fen, rootMove: uci);
+  }
+
+  Future<EvalResult> _evaluate(
+    String fenOrVariantJson, {
+    String? rootMove,
+    int? depth,
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     if (!isConnected) {
       throw StateError('$engineName is not connected; call connect() first');
     }
-    final fen = _extractFen(fenOrVariantJson);
+    final fen = extractUciFen(fenOrVariantJson);
     if (fen == null) {
       // Variant JSON or garbage: a standard engine must not score it.
       return EvalResult.unsupported(source);
     }
     if (_evaluating) {
-      throw StateError('$engineName is already evaluating; '
-          'evaluations are sequential per process');
+      throw StateError(
+        '$engineName is already evaluating; '
+        'evaluations are sequential per process',
+      );
     }
     _evaluating = true;
     try {
       final searchDepth = depth ?? defaultDepth;
-      final whiteToMove = _whiteToMove(fen);
+      final whiteToMove = uciWhiteToMove(fen);
       _send('position fen $fen');
-      _send('go depth $searchDepth');
+      _send(
+        'go depth $searchDepth${rootMove == null ? '' : ' searchmoves $rootMove'}',
+      );
       var bestCp = 0;
       var bestDepth = -1;
       String? bestMove;
@@ -480,7 +561,7 @@ class UciEngineAdapter implements PositionEvaluator {
         (line) {
           final trimmed = line.trim();
           if (trimmed.startsWith('info ')) {
-            final parsed = _parseInfoScore(trimmed);
+            final parsed = parseUciInfoScore(trimmed);
             if (parsed != null && parsed.depth >= bestDepth) {
               bestDepth = parsed.depth;
               bestCp = parsed.scoreStm;
@@ -624,74 +705,13 @@ class UciEngineAdapter implements PositionEvaluator {
     String what,
   ) async {
     await _lines.stream
-        .timeout(timeout,
-            onTimeout: (sink) => sink.addError(
-                TimeoutException('Timed out waiting for $what', timeout)))
+        .timeout(
+          timeout,
+          onTimeout: (sink) => sink.addError(
+            TimeoutException('Timed out waiting for $what', timeout),
+          ),
+        )
         .firstWhere(test);
-  }
-
-  /// Returns the input when it is a standard FEN string, else null.
-  ///
-  /// Variant JSON (starts with `{`) is never forwarded to the engine.
-  static String? _extractFen(String input) {
-    final trimmed = input.trim();
-    if (trimmed.isEmpty || trimmed.startsWith('{')) return null;
-    // Minimal FEN shape check: placement + side-to-move fields.
-    final fields = trimmed.split(RegExp(r'\s+'));
-    if (fields.length < 2) return null;
-    if (!fields[0].contains('/') || fields[0].split('/').length != 8) {
-      return null;
-    }
-    if (fields[1] != 'w' && fields[1] != 'b') return null;
-    return trimmed;
-  }
-
-  /// Reads the side-to-move field of a validated FEN.
-  static bool _whiteToMove(String fen) =>
-      fen.split(RegExp(r'\s+'))[1] == 'w';
-
-  /// Parses `score cp|mate` plus `depth` from an `info` line.
-  ///
-  /// Tokenizes the whole line before deciding, so `depth` is picked up
-  /// wherever it appears (UCI does not guarantee `depth` precedes `score`).
-  /// Bound-only scores (`... score cp X upperbound|lowerbound`) are not
-  /// exact and are skipped rather than reported as if decisive. Returns the
-  /// score side-to-move-relative with its depth, or null when the line
-  /// carries no usable exact score.
-  static _InfoScore? _parseInfoScore(String line) {
-    final tokens = line.split(RegExp(r'\s+'));
-    var depth = 0;
-    int? cpScore;
-    int? mateScore;
-    for (var i = 0; i < tokens.length; i++) {
-      if (tokens[i] == 'depth' && i + 1 < tokens.length) {
-        depth = int.tryParse(tokens[i + 1]) ?? depth;
-      } else if (tokens[i] == 'score' && i + 2 < tokens.length) {
-        final kind = tokens[i + 1];
-        final value = int.tryParse(tokens[i + 2]);
-        if (value == null) continue;
-        // A bounded score is not exact; ignore it instead of presenting a
-        // bound as the search result.
-        final bound = i + 3 < tokens.length ? tokens[i + 3] : null;
-        if (bound == 'upperbound' || bound == 'lowerbound') continue;
-        if (kind == 'cp') {
-          cpScore = value;
-        } else if (kind == 'mate') {
-          mateScore = value;
-        }
-      }
-    }
-    if (cpScore != null) return _InfoScore(depth, cpScore);
-    if (mateScore != null) {
-      // Mate-in-m favors the side to move when m > 0. Clamp the magnitude
-      // at 0: absurd mate distances (|m| > 1000) must never flip the sign
-      // of the anchor. The sign still tracks the mating side.
-      final magnitude = (mateScoreBase - 100 * mateScore.abs())
-          .clamp(0, mateScoreBase);
-      final signed = mateScore > 0 ? magnitude : -magnitude;
-      return _InfoScore(depth, signed);
-    }
-    return null;
   }
 }
 

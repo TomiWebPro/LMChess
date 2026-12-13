@@ -168,12 +168,14 @@ class ThemeRegistry extends ChangeNotifier {
 /// board widgets can consume it without import cycles; `app.dart`
 /// re-exports it as part of the app's provider surface.
 final ChangeNotifierProvider<ThemeRegistry> themeRegistryProvider =
-    ChangeNotifierProvider<ThemeRegistry>((ref) => ThemeRegistry());
+    ChangeNotifierProvider<ThemeRegistry>(
+      (ref) => ThemeRegistry(boardThemeId: 'dusk'),
+    );
 
 /// Riverpod provider for the app [ThemeMode] (light/dark/system).
 ///
 /// Kept beside the theme registry because the settings screen toggles both
 /// together. Update via `ref.read(themeModeProvider.notifier).state = …`.
 final StateProvider<ThemeMode> themeModeProvider = StateProvider<ThemeMode>(
-  (ref) => ThemeMode.system,
+  (ref) => ThemeMode.dark,
 );

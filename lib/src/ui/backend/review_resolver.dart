@@ -14,6 +14,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import '../../game/orchestrator.dart' show standardStartFen;
+import '../../review/browser_stockfish_stub.dart'
+    if (dart.library.js_interop) '../../review/browser_stockfish_web.dart';
 import '../../review/embedded_engine.dart';
 import '../../review/engine_adapter.dart';
 import '../../review/quality.dart';
@@ -133,6 +135,7 @@ class ReviewEvaluatorHandle {
     required this.resolvedSource,
     this.fallbackReason = '',
     this.engine,
+    this.disposeBrowserEngine,
   });
 
   /// Evaluator for both positions of every reviewed move.
@@ -149,17 +152,21 @@ class ReviewEvaluatorHandle {
   /// uses the built-in heuristic estimator.
   final UciEngineAdapter? engine;
 
+  /// Stops the browser worker, when used.
+  final void Function()? disposeBrowserEngine;
+
   /// Whether the heuristic estimator (not an engine) backs this run.
   bool get isFallback => resolvedSource != EngineSources.stockfishUci;
 
   /// Shuts down the spawned engine process, if any. Idempotent.
   Future<void> dispose() async {
+    disposeBrowserEngine?.call();
     await engine?.dispose();
   }
 }
 
-/// Resolves the best available reviewer: embedded Stockfish when the
-/// platform can spawn it, else the honest [HeuristicEvaluator] fallback.
+/// Resolves browser or embedded Stockfish and falls back to position
+/// estimates when the engine is unavailable.
 ///
 /// Flow: [EmbeddedEngine.isAvailable] performs the same first-run
 /// extraction [StockfishEvaluator] would (so a `true` probe leaves the
@@ -172,6 +179,23 @@ class ReviewEvaluatorHandle {
 /// .resolvedSource]/[ReviewEvaluatorHandle.fallbackReason] must be shown
 /// in the UI — heuristic numbers are estimates, never engine output.
 Future<ReviewEvaluatorHandle> resolveReviewEvaluator() async {
+  try {
+    final browser = await connectBrowserStockfish();
+    if (browser != null) {
+      return ReviewEvaluatorHandle(
+        evaluator: browser.evaluator,
+        resolvedSource: EngineSources.stockfishUci,
+        disposeBrowserEngine: browser.dispose,
+      );
+    }
+  } catch (_) {
+    return ReviewEvaluatorHandle(
+      evaluator: HeuristicEvaluator(),
+      resolvedSource: EngineSources.heuristic,
+      fallbackReason:
+          'Browser Stockfish could not start. Showing position estimates only.',
+    );
+  }
   if (await EmbeddedEngine.isAvailable()) {
     final engine = StockfishEvaluator();
     try {
@@ -204,22 +228,28 @@ Future<ReviewEvaluatorHandle> resolveReviewEvaluator() async {
 /// Stored records follow the replay convention
 /// `fens.length == ucis.length + 1`. When a caller (or an interrupted
 /// recorder) produced a short history, this replays [ReviewGame.ucis]
-/// from [standardStartFen] via [fenAdvance] to reconstruct it; if replay
+/// from the stored starting position or [standardStartFen]; if replay
 /// fails (chaotic UCI list, corrupt records) the stored list is returned
 /// unchanged so callers can degrade honestly instead of crashing.
 List<String> fensFor(ReviewGame game) {
   if (game.fens.length == game.ucis.length + 1) {
     return List<String>.of(game.fens);
   }
-  try {
-    final rebuilt = <String>[standardStartFen];
-    for (final uci in game.ucis) {
-      rebuilt.add(fenAdvance(rebuilt.last, uci));
+  for (final start in {
+    if (game.fens.isNotEmpty) game.fens.first,
+    standardStartFen,
+  }) {
+    try {
+      final rebuilt = <String>[start];
+      for (final uci in game.ucis) {
+        rebuilt.add(fenAdvance(rebuilt.last, uci));
+      }
+      return rebuilt;
+    } on Object {
+      // Some old records store only post-move positions.
     }
-    return rebuilt;
-  } catch (_) {
-    return List<String>.of(game.fens);
   }
+  return List<String>.of(game.fens);
 }
 
 /// Turns a stored [ReviewGame] into the [ReviewMoveInput] list
@@ -229,8 +259,8 @@ List<String> fensFor(ReviewGame game) {
 /// from [fensFor] (standard FEN for standard games; variant JSON passes
 /// through to variant-capable evaluators — Stockfish reports
 /// `supported: false` for it, per the `engine_adapter.dart` contract).
-/// `moverIsWhite` follows the standard-game convention (White starts, so
-/// even plies are White's). Commentary is the stored agent phrase, or
+/// `moverIsWhite` follows the side to move in the position before the move.
+/// Commentary is the stored agent phrase, or
 /// `null` on seeded fallbacks (fallbacks are never attributed); the
 /// fallback also lands as an annotation. `wasIllegalAttempt` is not part
 /// of [ReviewGame] — illegal attempts never auto-penalize in [classify],
@@ -247,11 +277,13 @@ List<ReviewMoveInput> reviewInputsFor(ReviewGame game) {
   for (var i = 0; i < usable; i++) {
     final fallback = i < game.fallbackFlags.length && game.fallbackFlags[i];
     final phrase = i < game.phrases.length ? game.phrases[i] : null;
+    final side = fens[i].trim().split(RegExp(r'\s+')).elementAtOrNull(1);
     out.add(
       ReviewMoveInput(
         fenBefore: fens[i],
         fenAfterOrVariantJson: fens[i + 1],
-        moverIsWhite: i.isEven,
+        playedUci: game.ucis[i],
+        moverIsWhite: side == 'w' || (side != 'b' && i.isEven),
         commentary: fallback ? null : phrase,
         annotations: fallback
             ? const <String>['seeded fallback move (unattributed)']

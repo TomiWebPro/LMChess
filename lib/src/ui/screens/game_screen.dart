@@ -1,4 +1,4 @@
-﻿/// [GameScreen]: unified human/engine game room (replaces Play + Watch).
+/// [GameScreen]: unified human/engine game room (replaces Play + Watch).
 ///
 /// One screen covers every seat combination: each side (White/Black) is
 /// independently **Human**, **Agent** (catalog LLM), or **Stockfish**
@@ -35,10 +35,12 @@ import '../../llm/provider.dart';
 import '../../stockfish/stockfish_move.dart';
 import '../../theme/piece_theme.dart';
 import '../../theme/registry.dart';
+import '../../variant/variant_board.dart';
 import '../backend/activity_mapper.dart';
 import '../backend/agent_providers.dart';
 import '../backend/board_mapper.dart';
 import '../backend/game_pump.dart';
+import '../backend/review_resolver.dart' show ReviewGame;
 import '../backend/telemetry_logs.dart';
 import '../premove.dart';
 import '../providers/backend_providers.dart';
@@ -49,6 +51,7 @@ import '../widgets/boards.dart';
 import '../widgets/board_motion.dart';
 import '../widgets/chessboard.dart';
 import '../widgets/scrub_shortcuts.dart';
+import 'chaotic_game_screen.dart';
 
 /// Game id used for stats/review attribution of the game room.
 const String kGameId = 'game';
@@ -124,6 +127,7 @@ class GameScreen extends ConsumerStatefulWidget {
     this.initialWhiteKind = SeatKind.human,
     this.initialBlackKind = SeatKind.agent,
     this.autostart = true,
+    this.showMovesFirst = false,
   });
 
   /// Starting FEN for testing.
@@ -141,11 +145,24 @@ class GameScreen extends ConsumerStatefulWidget {
   /// Whether to start a game automatically on mount (play-room behavior).
   final bool autostart;
 
+  /// Opens the game panel on move history in the main game room.
+  final bool showMovesFirst;
+
   @override
   ConsumerState<GameScreen> createState() => _GameScreenState();
 }
 
-class _GameScreenState extends ConsumerState<GameScreen> {
+class _GameScreenState extends ConsumerState<GameScreen>
+    with TickerProviderStateMixin {
+  late final TabController _gameTabs;
+  late final TabController _activityTabs;
+  final _boardKey = GlobalKey();
+  bool? _boardOrientation;
+
+  bool get _whiteAtBottom =>
+      _boardOrientation ??
+      (_whiteKind == SeatKind.human || _blackKind != SeatKind.human);
+
   // -- Setup selections (locked while a game is live) -----------------------
 
   /// Seat kinds per side. Defaults preserve the old play room: human vs AI.
@@ -162,6 +179,12 @@ class _GameScreenState extends ConsumerState<GameScreen> {
 
   /// Time preset index into [kTimePresets].
   int _presetIndex = 4;
+  bool? _showEvaluationOverride;
+  bool _legalMovesOnly = true;
+
+  bool get _showEvaluation =>
+      _showEvaluationOverride ??
+      (_whiteKind != SeatKind.human && _blackKind != SeatKind.human);
 
   /// Custom time fields (minutes + increment seconds).
   final TextEditingController _customMinutes = TextEditingController(
@@ -221,6 +244,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
 
   /// Game result; non-null ends input.
   String? _result;
+  ReviewGame? _finishedReviewGame;
 
   bool _resultDialogShown = false;
 
@@ -287,6 +311,12 @@ class _GameScreenState extends ConsumerState<GameScreen> {
   @override
   void initState() {
     super.initState();
+    _gameTabs = TabController(
+      vsync: this,
+      length: 3,
+      initialIndex: widget.showMovesFirst ? 1 : 0,
+    );
+    _activityTabs = TabController(vsync: this, length: 2);
     _clock = ref.read(clockProvider);
     _statsLog = ref.read(statsLogProvider);
     _reviewLog = ref.read(reviewLogProvider);
@@ -313,6 +343,8 @@ class _GameScreenState extends ConsumerState<GameScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _gameTabs.dispose();
+    _activityTabs.dispose();
     _customMinutes.dispose();
     _customIncrement.dispose();
     _orchListenable?.dispose();
@@ -356,7 +388,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
         return color == 'w' ? 'White (AI)' : 'Black (AI)';
       case SeatKind.stockfish:
         final elo = color == 'w' ? _whiteElo : _blackElo;
-        return 'Stockfish $elo';
+        return pawnFallbackEnabled ? 'Pawn' : 'Stockfish $elo';
     }
   }
 
@@ -376,7 +408,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
         return 'AI agent';
       case SeatKind.stockfish:
         final elo = color == 'w' ? _whiteElo : _blackElo;
-        return 'Engine · Elo $elo';
+        return pawnFallbackEnabled ? 'Browser engine' : 'Engine · Elo $elo';
     }
   }
 
@@ -405,33 +437,124 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     });
   }
 
-  /// Shows the game-over result as a dialog (not an inline banner).
-  void _showResultDialog() {
-    if (!mounted || _result == null || _resultDialogShown) return;
+  void _openFinishedReview() {
+    final game = _finishedReviewGame;
+    if (game != null) {
+      Navigator.of(context).pushNamed(ArenaRoutes.review, arguments: game);
+    }
+  }
+
+  /// Presents the terminal outcome and links to the finished game's review.
+  void _showResultDialog(
+    GameResult result,
+    String whiteLabel,
+    String blackLabel,
+  ) {
+    if (!mounted || _resultDialogShown) return;
     _resultDialogShown = true;
-    final result = _result ?? '';
+
+    final winner = result.winnerColor;
+    final human = _soloHumanColor;
+    final title = switch (result.outcome) {
+      '1/2-1/2' => 'Draw',
+      '*' => result.reason == 'stopped' ? 'Game stopped' : 'Game ended',
+      _ when human == null => winner == 'w' ? 'White wins' : 'Black wins',
+      _ when winner == human => 'You win',
+      _ => 'You lose',
+    };
+    final reason = switch (result.reason) {
+      'checkmate' => 'Checkmate',
+      'resignation' => 'Resignation',
+      'timeout' => 'Time expired',
+      'stalemate' => 'Stalemate',
+      'fiftyMove' => 'Fifty-move rule',
+      'insufficientMaterial' => 'Insufficient material',
+      'agreement' => 'Draw by agreement',
+      'maxMoves' => 'Move limit reached',
+      'maxDurationExceeded' => 'Game duration limit reached',
+      'aborted' => 'Game aborted',
+      _ => null,
+    };
+    final score = switch (result.outcome) {
+      '1-0' => '1 - 0',
+      '0-1' => '0 - 1',
+      '1/2-1/2' => '½ - ½',
+      _ => null,
+    };
+    final icon = switch (result.outcome) {
+      '1/2-1/2' => Icons.balance_rounded,
+      '*' => Icons.stop_circle_outlined,
+      _ when human != null && winner != human => Icons.flag_outlined,
+      _ => Icons.emoji_events_outlined,
+    };
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _orch?.result != result) return;
       showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Game over'),
-          content: Text(result),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Review board'),
+        builder: (context) {
+          final theme = Theme.of(context);
+          final colors = theme.colorScheme;
+          final lost = human != null && winner != null && human != winner;
+          return AlertDialog(
+            scrollable: true,
+            constraints: const BoxConstraints(maxWidth: 420),
+            icon: Center(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: lost
+                      ? colors.errorContainer
+                      : colors.secondaryContainer,
+                  shape: BoxShape.circle,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Icon(
+                    icon,
+                    size: 30,
+                    color: lost
+                        ? colors.onErrorContainer
+                        : colors.onSecondaryContainer,
+                  ),
+                ),
+              ),
             ),
-            FilledButton(
-              key: const ValueKey<String>('play-new-game-banner'),
-              onPressed: () {
-                Navigator.pop(context);
-                _start();
-              },
-              child: const Text('New game'),
+            title: Text(title, textAlign: TextAlign.center),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (reason != null) Text(reason, textAlign: TextAlign.center),
+                if (score != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(score, style: theme.textTheme.headlineSmall),
+                  ),
+                Text(
+                  '$whiteLabel vs $blackLabel',
+                  style: theme.textTheme.bodyMedium,
+                  textAlign: TextAlign.center,
+                ),
+              ],
             ),
-          ],
-        ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  _openFinishedReview();
+                },
+                child: const Text('Review game'),
+              ),
+              FilledButton(
+                key: const ValueKey<String>('play-new-game-banner'),
+                onPressed: () {
+                  Navigator.pop(context);
+                  _start();
+                },
+                child: const Text('New game'),
+              ),
+            ],
+          );
+        },
       );
     });
   }
@@ -452,14 +575,15 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       ),
     );
   }
+
   /// Synthetic backend config for a Stockfish seat.
   agent_backend.AgentConfig _stockfishBackend(String color) {
     final elo = color == 'w' ? _whiteElo : _blackElo;
     return agent_backend.AgentConfig(
       id: 'stockfish-$color',
-      name: 'Stockfish $elo',
+      name: pawnFallbackEnabled ? 'Pawn' : 'Stockfish $elo',
       providerId: ProviderId.stockfish,
-      model: 'stockfish-elo$elo',
+      model: pawnFallbackEnabled ? 'pawn-1m' : 'stockfish-elo$elo',
       stockfishElo: elo,
     );
   }
@@ -551,6 +675,10 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       _snack('Pick a Black agent first.');
       return;
     }
+    if (!_legalMovesOnly) {
+      await _startChaotic(catalog);
+      return;
+    }
     await retireOrchestrator(_orch, _sub);
     if (!mounted) return;
     _orchListenable?.dispose();
@@ -564,6 +692,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     _legal = const <String>[];
     _viewMotion = null;
     _result = null;
+    _finishedReviewGame = null;
     _resultDialogShown = false;
     _events.clear();
     _errors.clear();
@@ -596,7 +725,11 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       ),
       positionUpdater: fenAdvance,
     );
-    orch.setPosition(startFen, turn: 'w', legalMoves: legalUcis(mirror));
+    orch.setPosition(
+      startFen,
+      turn: mirror.sideToMove.isWhite ? 'w' : 'b',
+      legalMoves: legalUcis(mirror),
+    );
     orch.startGame();
     _orch = orch;
     final pump = GamePump(
@@ -619,7 +752,48 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     _sub = orch.events.listen(_onEvent);
     _orchListenable = OrchestratorListenable(orch)..addListener(_onOrchState);
     if (mounted) setState(() {});
-    _pump();
+    if (chess_eng.ChessRules.resultOf(mirror) != null) {
+      _finishGame();
+    } else {
+      _pump();
+    }
+  }
+
+  Future<void> _startChaotic(AgentListStore catalog) async {
+    agent_backend.AgentConfig entrant(String side) {
+      if (!_isHumanSeat(side)) return _backendFor(side, catalog);
+      return agent_backend.AgentConfig(
+        id: 'human-$side',
+        name: _seatName(side, catalog.agents),
+        providerId: ProviderId.mock,
+        model: 'human',
+      );
+    }
+
+    final white = entrant('w');
+    final black = entrant('b');
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChaoticGameScreen(
+          initialBoard: VariantBoard.fromStandard(
+            parseFen(widget.initialFen ?? standardStartFen),
+          ),
+          white: white,
+          black: black.id == white.id
+              ? black.copyWith(id: '${black.id}-black')
+              : black,
+          humanSides: {
+            if (_whiteKind == SeatKind.human) PieceColor.white,
+            if (_blackKind == SeatKind.human) PieceColor.black,
+          },
+          timeControl: _selectedTimeControl,
+          showEvaluation: _showEvaluation,
+          seed:
+              widget.initialSeed ??
+              (_clock().millisecondsSinceEpoch & 0x7fffffff),
+        ),
+      ),
+    );
   }
 
   /// State-listener refresh: mirrors the lifecycle branch of [_onEvent] so
@@ -658,7 +832,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
             : (_blackAgentId ?? 'unknown');
       case SeatKind.stockfish:
         final elo = color == 'w' ? _whiteElo : _blackElo;
-        return 'stockfish-elo$elo';
+        return pawnFallbackEnabled ? 'pawn-1m' : 'stockfish-elo$elo';
     }
   }
 
@@ -670,10 +844,14 @@ class _GameScreenState extends ConsumerState<GameScreen> {
         return 'human';
       case SeatKind.agent:
         final id = color == 'w' ? _whiteAgentId : _blackAgentId;
-        return catalog.byId(id)?.model ?? 'agent';
+        final agent = catalog.byId(id);
+        if (pawnFallbackEnabled && agent?.provider == 'stockfish') {
+          return 'pawn-1m';
+        }
+        return agent?.model ?? 'agent';
       case SeatKind.stockfish:
         final elo = color == 'w' ? _whiteElo : _blackElo;
-        return 'stockfish-elo$elo';
+        return pawnFallbackEnabled ? 'pawn-1m' : 'stockfish-elo$elo';
     }
   }
 
@@ -952,23 +1130,27 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     if (_result != null || _orch == null || _gamePump == null) return;
     final pump = _gamePump!;
     final catalog = ref.read(agentListProvider);
-    final outcome = pump.flushGameEnd(
-      whiteLabel: _seatName('w', catalog.agents),
-      blackLabel: _seatName('b', catalog.agents),
+    final whiteLabel = _seatName('w', catalog.agents);
+    final blackLabel = _seatName('b', catalog.agents);
+    final finished = pump.flushGameEnd(
+      whiteLabel: whiteLabel,
+      blackLabel: blackLabel,
     );
-    if (outcome == null) return;
+    if (finished == null) return;
+    _finishedReviewGame = finished.game;
     if (mounted) {
       setState(() {
-        _result = outcome;
+        _result = finished.outcome;
         _thinking = false;
         _premoves.clear();
         _premoveNotice = null;
       });
     } else {
-      _result = outcome;
+      _result = finished.outcome;
       _thinking = false;
     }
-    _showResultDialog();
+    final result = pump.orch.result;
+    if (result != null) _showResultDialog(result, whiteLabel, blackLabel);
   }
 
   // -- Human input -----------------------------------------------------------
@@ -1307,9 +1489,10 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     final catalog = ref.watch(agentListProvider);
     final orch = _orch;
     final viewingLive = _viewPly == _sans.length;
-    final position = viewingLive
-        ? squaresOf(_engine)
-        : squaresOfFen(_fens[_viewPly.clamp(0, _fens.length - 1)]);
+    final displayedPosition = viewingLive
+        ? _engine
+        : parseFen(_fens[_viewPly.clamp(0, _fens.length - 1)]);
+    final position = squaresOf(displayedPosition);
     final mover = orch?.turn;
     final blackActive = _result == null && mover == 'b' && viewingLive;
     final whiteActive = _result == null && mover == 'w' && viewingLive;
@@ -1321,7 +1504,6 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       isActive: blackActive,
       isHuman: _blackKind == SeatKind.human,
       isWhite: false,
-      onTap: _swapSeats,
     );
     final whiteCard = PlayerCard(
       key: const ValueKey<String>('seat-card-white'),
@@ -1330,13 +1512,13 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       clockSeconds: _displaySeconds('w'),
       isActive: whiteActive,
       isHuman: _whiteKind == SeatKind.human,
-      onTap: _swapSeats,
     );
     final interactive =
         _result == null && viewingLive && mover != null && _isHumanSeat(mover);
     final boardWidget = Chessboard(
+      key: _boardKey,
       squares: position,
-      orientationWhite: true,
+      orientationWhite: _whiteAtBottom,
       selected: viewingLive ? _selected : null,
       lastFrom: _lastFrom,
       lastTo: _lastTo,
@@ -1346,6 +1528,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       pieceTheme: pieceTheme,
       onTapSquare: _result == null && viewingLive ? _onTap : null,
       canDragSquare: (square) => viewingLive && _isOwnPiece(square),
+      canDropOn: (from, to) => _selected == from && _legal.contains(to),
       onMoveAttempt: (from, to) {
         if (_premoveWindow) {
           _queuePremove(from, to);
@@ -1365,7 +1548,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       motion: viewingLive ? _lastMotion : _viewMotion,
       interactive: interactive || _premoveWindow,
     );
-    final panelWidget = ValueListenableBuilder<int>(
+    Widget gamePanel({required bool split}) => ValueListenableBuilder<int>(
       valueListenable: _activityRevision,
       builder: (context, _, _) {
         final liveOrch = _orch;
@@ -1376,225 +1559,333 @@ class _GameScreenState extends ConsumerState<GameScreen> {
                 (liveOrch.state == OrchestratorState.streaming ||
                     liveOrch.state == OrchestratorState.validating ||
                     liveOrch.state == OrchestratorState.applying));
-        return DefaultTabController(
-          length: 3,
-          child: Column(
-            children: <Widget>[
-              const TabBar(
-                tabs: <Widget>[
-                  Tab(text: 'Activity'),
-                  Tab(text: 'Moves'),
-                  Tab(text: 'Errors'),
-                ],
-              ),
+        final activity = AgentActivityPanel(events: _events, isThinking: busy);
+        final errors = _buildErrors(_errors);
+        if (split) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
               Expanded(
-                child: TabBarView(
-                  children: <Widget>[
-                    AgentActivityPanel(events: _events, isThinking: busy),
-                    _buildMovesPanel(),
-                    _buildErrors(_errors),
+                flex: 4,
+                child: Column(
+                  children: [
+                    const SizedBox(
+                      height: 48,
+                      child: Center(child: Text('Moves')),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(child: _buildMovesPanel(displayedPosition)),
+                  ],
+                ),
+              ),
+              const VerticalDivider(width: 1),
+              Expanded(
+                flex: 5,
+                child: Column(
+                  children: [
+                    TabBar(
+                      controller: _activityTabs,
+                      tabs: const [
+                        Tab(text: 'Activity'),
+                        Tab(text: 'Errors'),
+                      ],
+                    ),
+                    Expanded(
+                      child: TabBarView(
+                        controller: _activityTabs,
+                        children: [activity, errors],
+                      ),
+                    ),
                   ],
                 ),
               ),
             ],
-          ),
+          );
+        }
+        // Keep the controller independent of inherited tab visibility.
+        // Toggling TickerMode must not jump the page during a layout pass.
+        return Column(
+          children: [
+            TabBar(
+              controller: _gameTabs,
+              tabs: const [
+                Tab(text: 'Activity'),
+                Tab(text: 'Moves'),
+                Tab(text: 'Errors'),
+              ],
+            ),
+            Expanded(
+              child: TabBarView(
+                controller: _gameTabs,
+                children: [
+                  activity,
+                  _buildMovesPanel(displayedPosition),
+                  errors,
+                ],
+              ),
+            ),
+          ],
         );
       },
     );
 
-    Widget buildBoardWithOverlay() {
-      final boardStack = Stack(
-        children: <Widget>[
-          Center(
-            child: AspectRatio(
-              aspectRatio: 1,
-              child: boardWidget,
-            ),
+    final theme = Theme.of(context);
+    final busy = _pumping || _thinking;
+    final status = !viewingLive
+        ? 'Viewing move $_viewPly of ${_sans.length}'
+        : _result != null
+        ? 'Game finished'
+        : orch == null
+        ? 'Ready to start'
+        : orch.state == OrchestratorState.paused
+        ? 'Game paused'
+        : mover == null
+        ? 'Game ready'
+        : _isHumanSeat(mover) && (_whiteKind != _blackKind)
+        ? 'Your turn'
+        : busy
+        ? '${_seatName(mover, catalog.agents)} is thinking'
+        : mover == 'w'
+        ? 'White to move'
+        : 'Black to move';
+
+    final setupButton = FilledButton.tonalIcon(
+      key: const ValueKey<String>('game-setup-button'),
+      onPressed: () => _openSetupDialog(catalog.agents),
+      icon: const Icon(Icons.tune_rounded),
+      label: const Text('Setup'),
+    );
+    Widget controls({bool includeSetup = false, bool inlineStatus = true}) {
+      final statusLabel = Text(
+        status,
+        style: theme.textTheme.titleSmall,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      );
+      final actions = Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        runSpacing: 4,
+        children: [
+          IconButton(
+            tooltip: 'Flip board',
+            onPressed: () =>
+                setState(() => _boardOrientation = !_whiteAtBottom),
+            icon: const Icon(Icons.swap_vert_rounded),
           ),
-          if (!viewingLive && _sans.isNotEmpty)
-            Positioned(
-              top: 8,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: FilledButton.tonal(
-                  onPressed: () => _seekViewPly(_sans.length),
-                  child: const Text('Return to live position'),
-                ),
-              ),
+          ..._transportControls(),
+          if (includeSetup)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 8),
+              child: setupButton,
             ),
-          Positioned(
-            top: 8,
-            right: 8,
-            child: _buildTransportOverlay(catalog.agents),
-          ),
         ],
       );
-      return boardStack;
-    }
-
-    Widget buildPremoveFixed() {
-      return SizedBox(
-        height: 36,
-        child: (_premoves.isEmpty && _premoveNotice == null)
-            ? const SizedBox.shrink()
-            : _buildPremoveBar(),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (inlineStatus && _finishedReviewGame == null)
+            Row(
+              children: [
+                Expanded(child: statusLabel),
+                actions,
+              ],
+            )
+          else ...[
+            statusLabel,
+            actions,
+          ],
+          if (!viewingLive)
+            TextButton.icon(
+              onPressed: () => _seekViewPly(_sans.length),
+              icon: const Icon(Icons.last_page),
+              label: const Text('Return to live position'),
+            ),
+          if (_premoves.isNotEmpty || _premoveNotice != null)
+            _buildPremoveBar(),
+        ],
       );
     }
 
-    Widget buildSetupFab(List<AgentConfig> agents) {
-      return FloatingActionButton(
-        key: const ValueKey<String>('game-setup-button'),
-        tooltip: 'Game setup',
-        onPressed: () => _openSetupDialog(agents),
-        child: const Icon(Icons.tune_outlined),
-      );
-    }
+    final boardColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _whiteAtBottom ? blackCard : whiteCard,
+        const SizedBox(height: 8),
+        AspectRatio(aspectRatio: 1, child: boardWidget),
+        const SizedBox(height: 8),
+        _whiteAtBottom ? whiteCard : blackCard,
+      ],
+    );
 
     return ScrubShortcuts(
       enabled: _orch != null,
       onAction: _onScrubAction,
       onEscape: _premoves.isEmpty ? null : _clearPremoves,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final targetWide = constraints.maxWidth > ArenaBreakpoints.wide;
-            return DebouncedBreakpoint<bool>(
-              target: targetWide,
-              builder: (context, wide) {
-                final boardColumn = Column(
-                  children: <Widget>[
-                    blackCard,
-                    const SizedBox(height: 8),
-                    Expanded(child: buildBoardWithOverlay()),
-                    buildPremoveFixed(),
-                    const SizedBox(height: 8),
-                    whiteCard,
-                  ],
-                );
-                if (wide) {
-                  return Stack(
-                    children: <Widget>[
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Expanded(child: boardColumn),
-                          const SizedBox(width: 16),
-                          SizedBox(width: 400, child: panelWidget),
-                        ],
-                      ),
-                      Positioned(
-                        right: 16,
-                        bottom: 16,
-                        child: buildSetupFab(catalog.agents),
-                      ),
-                    ],
-                  );
-                }
-                return Stack(
-                  children: <Widget>[
-                    SingleChildScrollView(
-                      child: Column(
-                        children: <Widget>[
-                          blackCard,
-                          const SizedBox(height: 8),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: constraints.maxWidth,
-                              maxHeight: constraints.maxWidth.isFinite
-                                  ? constraints.maxWidth.clamp(200.0, 560.0)
-                                  : 560.0,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final gutter = constraints.maxWidth >= 740 ? 24.0 : 12.0;
+          final availableWidth = constraints.maxWidth - gutter * 2;
+          final availableHeight = constraints.maxHeight - gutter * 2;
+          final targetWide = availableWidth >= 740 && availableHeight >= 470;
+          return DebouncedBreakpoint<bool>(
+            target: targetWide,
+            builder: (context, wide) {
+              // Switch immediately when a resize leaves too little room for
+              // the board and controls to fit while the breakpoint settles.
+              final sideBySide =
+                  wide && availableWidth >= 660 && availableHeight >= 450;
+              const playerRows = PlayerCard.height * 2 + 16;
+              const columnGap = 20.0;
+              final minimumPanel = (availableWidth * 0.30).clamp(280.0, 520.0);
+              final boardSize = sideBySide
+                  ? (availableWidth - minimumPanel - columnGap).clamp(
+                      0.0,
+                      availableHeight - playerRows,
+                    )
+                  : 0.0;
+              final panelWidth = availableWidth - boardSize - columnGap;
+              final split = sideBySide && panelWidth >= 660;
+              final panel = Card(
+                clipBehavior: Clip.antiAlias,
+                margin: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    if (sideBySide)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'Game room',
+                              style: theme.textTheme.headlineSmall,
                             ),
-                            child: AspectRatio(
-                              aspectRatio: 1,
-                              child: Stack(
-                                children: <Widget>[
-                                  boardWidget,
-                                  if (!viewingLive && _sans.isNotEmpty)
-                                    Positioned(
-                                      top: 8,
-                                      left: 0,
-                                      right: 0,
-                                      child: Center(
-                                        child: FilledButton.tonal(
-                                          onPressed: () =>
-                                              _seekViewPly(_sans.length),
-                                          child: const Text(
-                                              'Return to live position'),
-                                        ),
-                                      ),
-                                    ),
-                                ],
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 520,
+                                ),
+                                child: controls(
+                                  includeSetup: true,
+                                  inlineStatus: panelWidth >= 460,
+                                ),
                               ),
                             ),
-                          ),
-                          buildPremoveFixed(),
-                          const SizedBox(height: 8),
-                          whiteCard,
-                          const SizedBox(height: 8),
-                          SizedBox(height: 480, child: panelWidget),
-                          const SizedBox(height: 80),
+                          ],
+                        ),
+                      ),
+                    Expanded(child: gamePanel(split: split)),
+                  ],
+                ),
+              );
+              if (sideBySide) {
+                return Padding(
+                  padding: EdgeInsets.all(gutter),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(
+                      height: (boardSize + playerRows).clamp(
+                        0.0,
+                        availableHeight.clamp(0.0, double.infinity),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(width: boardSize, child: boardColumn),
+                          const SizedBox(width: columnGap),
+                          SizedBox(width: panelWidth, child: panel),
                         ],
                       ),
                     ),
-                    Positioned(
-                      right: 16,
-                      bottom: 16,
-                      child: buildSetupFab(catalog.agents),
-                    ),
-                  ],
+                  ),
                 );
-              },
-            );
-          },
-        ),
+              }
+              return SingleChildScrollView(
+                padding: EdgeInsets.all(gutter),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 620),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Game room',
+                                style: theme.textTheme.headlineSmall,
+                              ),
+                            ),
+                            setupButton,
+                          ],
+                        ),
+                        controls(),
+                        const SizedBox(height: 8),
+                        boardColumn,
+                        const SizedBox(height: 16),
+                        SizedBox(height: 420, child: panel),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
       ),
     );
   }
 
-  /// Transport overlay: pause/resume/stop without a top bar.
-  Widget _buildTransportOverlay(List<AgentConfig> agents) {
+  /// Start or control the current game without covering any board squares.
+  List<Widget> _transportControls() {
     final orch = _orch;
-    if (orch == null) {
-      return FilledButton.icon(
-        onPressed: _start,
-        icon: const Icon(Icons.play_arrow, size: 18),
-        label: const Text('Start'),
-      );
-    }
-    final terminal = isTerminalOrchestratorState(orch.state);
-    final paused = orch.state == OrchestratorState.paused;
-    if (terminal) {
-      return FilledButton.icon(
-        onPressed: _start,
-        icon: const Icon(Icons.play_arrow, size: 18),
-        label: const Text('Start'),
-      );
-    }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        if (!paused)
-          IconButton.filledTonal(
-            tooltip: 'Pause',
-            onPressed: _pause,
-            icon: const Icon(Icons.pause_outlined),
-          ),
-        if (paused)
-          IconButton.filledTonal(
-            tooltip: 'Resume',
-            onPressed: _resume,
-            icon: const Icon(Icons.play_arrow),
-          ),
-        IconButton.filledTonal(
-          tooltip: 'Stop',
-          onPressed: _stop,
-          icon: const Icon(Icons.stop_outlined),
+    if (_finishedReviewGame != null) {
+      return [
+        FilledButton.icon(
+          key: const ValueKey<String>('game-review-button'),
+          onPressed: _openFinishedReview,
+          icon: const Icon(Icons.replay_outlined),
+          label: const Text('Review game'),
         ),
-      ],
-    );
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          key: const ValueKey<String>('play-new-game-button'),
+          onPressed: _start,
+          icon: const Icon(Icons.refresh_outlined),
+          label: const Text('New game'),
+        ),
+      ];
+    }
+    if (orch == null || isTerminalOrchestratorState(orch.state)) {
+      return [
+        FilledButton.icon(
+          onPressed: _start,
+          icon: const Icon(Icons.play_arrow, size: 18),
+          label: const Text('Start'),
+        ),
+      ];
+    }
+    final paused = orch.state == OrchestratorState.paused;
+    return [
+      IconButton(
+        tooltip: paused ? 'Resume' : 'Pause',
+        onPressed: paused ? _resume : _pause,
+        icon: Icon(paused ? Icons.play_arrow : Icons.pause_outlined),
+      ),
+      IconButton(
+        tooltip: 'Stop',
+        onPressed: _stop,
+        icon: const Icon(Icons.stop_outlined),
+      ),
+    ];
   }
+
   /// Opens the game-setup dialog (seats + time control).
   Future<void> _openSetupDialog(List<AgentConfig> agents) async {
     await showDialog<void>(
@@ -1654,6 +1945,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     Widget kindDrop(String color) {
       final value = color == 'w' ? _whiteKind : _blackKind;
       return DropdownMenu<SeatKind>(
+        key: ValueKey((color, value)),
         width: 170,
         label: Text(color == 'w' ? 'White' : 'Black'),
         initialSelection: value,
@@ -1661,7 +1953,12 @@ class _GameScreenState extends ConsumerState<GameScreen> {
         dropdownMenuEntries: const <DropdownMenuEntry<SeatKind>>[
           DropdownMenuEntry(value: SeatKind.human, label: 'Human'),
           DropdownMenuEntry(value: SeatKind.agent, label: 'Agent'),
-          DropdownMenuEntry(value: SeatKind.stockfish, label: 'Stockfish'),
+          DropdownMenuEntry(
+            value: SeatKind.stockfish,
+            label: pawnFallbackEnabled
+                ? 'Pawn (Stockfish fallback)'
+                : 'Stockfish',
+          ),
         ],
         onSelected: (v) {
           if (v == null) return;
@@ -1748,14 +2045,8 @@ class _GameScreenState extends ConsumerState<GameScreen> {
         children: <Widget>[
           SizedBox(width: 170, child: kindDrop(color)),
           if (kind == SeatKind.agent) agentDrop(color),
-          if (kind == SeatKind.stockfish) eloSlider(color),
-          if (kind == SeatKind.human)
-            Text(
-              'Human plays on the board',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
+          if (kind == SeatKind.stockfish && !pawnFallbackEnabled)
+            eloSlider(color),
         ],
       );
     }
@@ -1777,6 +2068,43 @@ class _GameScreenState extends ConsumerState<GameScreen> {
                 ),
               ),
             ),
+          if (!locked) ...[
+            Text('Game mode', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final (label, white, black) in const [
+                  ('Play an agent', SeatKind.human, SeatKind.agent),
+                  ('Watch agents', SeatKind.agent, SeatKind.agent),
+                  ('Two players', SeatKind.human, SeatKind.human),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _whiteKind == white && _blackKind == black,
+                    onSelected: (_) => onChanged(() {
+                      _whiteKind = white;
+                      _blackKind = black;
+                      _boardOrientation = null;
+                      _selected = null;
+                      _legal = const [];
+                    }),
+                  ),
+              ],
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: () {
+                  _swapSeats();
+                  onChanged(() => _boardOrientation = null);
+                },
+                icon: const Icon(Icons.swap_vert_rounded),
+                label: const Text('Swap sides'),
+              ),
+            ),
+          ],
           Text('White', style: theme.textTheme.labelLarge),
           const SizedBox(height: 4),
           seatRow('w'),
@@ -1784,6 +2112,22 @@ class _GameScreenState extends ConsumerState<GameScreen> {
           Text('Black', style: theme.textTheme.labelLarge),
           const SizedBox(height: 4),
           seatRow('b'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Show evaluation'),
+            value: _showEvaluation,
+            onChanged: (value) =>
+                onChanged(() => _showEvaluationOverride = value),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Legal moves only'),
+            subtitle: _legalMovesOnly ? null : const Text('Chaotic chess'),
+            value: _legalMovesOnly,
+            onChanged: locked
+                ? null
+                : (value) => onChanged(() => _legalMovesOnly = value),
+          ),
           const SizedBox(height: 12),
           Text('Clock', style: theme.textTheme.labelLarge),
           const SizedBox(height: 4),
@@ -1864,7 +2208,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
   }
 
   /// Moves tab: eval bar, SAN list with tap-to-seek, controls.
-  Widget _buildMovesPanel() {
+  Widget _buildMovesPanel(Position displayedPosition) {
     final total = _sans.length;
     final atStart = _viewPly <= 0 || total == 0;
     final atLive = _viewPly >= total;
@@ -1873,8 +2217,13 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          EvalBar(score: _materialPawns(_engine), isHeuristic: true),
-          const SizedBox(height: 8),
+          if (_showEvaluation) ...[
+            EvalBar(
+              score: _materialPawns(displayedPosition),
+              isHeuristic: true,
+            ),
+            const SizedBox(height: 8),
+          ],
           Row(
             children: <Widget>[
               IconButton(
@@ -1918,28 +2267,30 @@ class _GameScreenState extends ConsumerState<GameScreen> {
               maxHeight: double.infinity,
             ),
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: OutlinedButton.icon(
-                  key: const ValueKey<String>('play-new-game-button'),
-                  onPressed: _live ? null : _start,
-                  icon: const Icon(Icons.refresh_outlined),
-                  label: const Text('New game'),
+          if (_finishedReviewGame == null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const ValueKey<String>('play-new-game-button'),
+                    onPressed: _live ? null : _start,
+                    icon: const Icon(Icons.refresh_outlined),
+                    label: const Text('New game'),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  key: const ValueKey<String>('play-resign-button'),
-                  onPressed: _canResign ? _confirmResign : null,
-                  icon: const Icon(Icons.flag_outlined),
-                  label: const Text('Resign'),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const ValueKey<String>('play-resign-button'),
+                    onPressed: _canResign ? _confirmResign : null,
+                    icon: const Icon(Icons.flag_outlined),
+                    label: const Text('Resign'),
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -2005,7 +2356,9 @@ class _GameScreenState extends ConsumerState<GameScreen> {
   /// Premove status row.
   Widget _buildPremoveBar() {
     final theme = Theme.of(context);
-    return Row(
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
         if (_premoves.isNotEmpty) ...[
           Chip(
@@ -2016,7 +2369,6 @@ class _GameScreenState extends ConsumerState<GameScreen> {
               '${_premoves.length == 1 ? 'premove' : 'premoves'}',
             ),
           ),
-          const SizedBox(width: 8),
           TextButton.icon(
             key: const ValueKey<String>('play-clear-premoves'),
             onPressed: _clearPremoves,
@@ -2024,18 +2376,14 @@ class _GameScreenState extends ConsumerState<GameScreen> {
             label: const Text('Clear premoves'),
           ),
         ],
-        if (_premoveNotice != null) ...[
-          if (_premoves.isNotEmpty) const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _premoveNotice!,
-              key: const ValueKey<String>('play-premove-notice'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
-              ),
+        if (_premoveNotice != null)
+          Text(
+            _premoveNotice!,
+            key: const ValueKey<String>('play-premove-notice'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.error,
             ),
           ),
-        ],
       ],
     );
   }

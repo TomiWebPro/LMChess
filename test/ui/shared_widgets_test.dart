@@ -80,7 +80,7 @@ void main() {
       );
       await tester.pump();
       // ⚠ text lives inside a Semantics node whose label is "error".
-      expect(find.bySemanticsLabel('error'), findsOneWidget);
+      expect(find.bySemanticsLabel('Fallback move'), findsOneWidget);
     });
 
     testWidgets('quality marks render with correct semantics label.', (tester) async {

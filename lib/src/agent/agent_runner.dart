@@ -67,6 +67,8 @@ class AgentTurnRequest {
   /// En-passant target square name (`'d6'`), or `-` when none.
   final String enPassantTarget;
 
+  final String? sessionId;
+
   /// Creates a turn request.
   const AgentTurnRequest({
     required this.positionFenOrJson,
@@ -78,6 +80,7 @@ class AgentTurnRequest {
     this.timersMs,
     this.castlingRights = '-',
     this.enPassantTarget = '-',
+    this.sessionId,
   });
 }
 
@@ -101,10 +104,10 @@ class TurnFailure {
 
   /// Serializes to JSON.
   Map<String, Object?> toJson() => {
-        'kind': kind.name,
-        'message': message,
-        'attempts': attempts,
-      };
+    'kind': kind.name,
+    'message': message,
+    'attempts': attempts,
+  };
 }
 
 /// Result of [AgentRunner.runTurn].
@@ -158,8 +161,9 @@ class AgentRunner {
   /// so the captured model output is comparable; validation and variant
   /// interpretation happen after the turn, never as prompt hints.
   String buildUserPrompt(AgentTurnRequest turn) {
-    final color =
-        turn.color.trim().toLowerCase().startsWith('b') ? 'Black' : 'White';
+    final color = turn.color.trim().toLowerCase().startsWith('b')
+        ? 'Black'
+        : 'White';
     return 'Current board (you are $color; your pieces are at the bottom):\n'
         '${turn.boardText}\n'
         'Uppercase = White, lowercase = Black; "." = empty.\n'
@@ -215,12 +219,17 @@ class AgentRunner {
   }) async {
     bool cancelled() => cancelToken?.isCancelled ?? false;
     ValidationOutcome cancelledOutcome() => const ValidationOutcome(
-          kind: FailureKind.cancelled,
-          error: 'Turn cancelled.',
-        );
+      kind: FailureKind.cancelled,
+      error: 'Turn cancelled.',
+    );
     final stopwatch = Stopwatch()..start();
     final provider =
-        providerOverride ?? createProvider(config, apiKeyResolver: apiKeyResolver, httpClient: httpClient);
+        providerOverride ??
+        createProvider(
+          config,
+          apiKeyResolver: apiKeyResolver,
+          httpClient: httpClient,
+        );
     final ownsProvider = providerOverride == null && httpClient == null;
 
     final systemParts = [
@@ -242,6 +251,7 @@ class AgentRunner {
       maxTokens: config.maxTokens,
       seed: seed,
       cancelToken: cancelToken,
+      sessionId: turn.sessionId,
     );
 
     final legalSet = {
@@ -297,7 +307,8 @@ class AgentRunner {
             selectedMove: outcome.toolCall,
           );
         }
-        final canRetry = attempts < maxAttempts &&
+        final canRetry =
+            attempts < maxAttempts &&
             config.retry.retryOn.contains(outcome.kind);
         if (!canRetry) break;
         if (cancelled()) {
@@ -388,44 +399,48 @@ class AgentRunner {
     });
     StreamSubscription<LlmStreamEvent>? subscription;
     try {
-      subscription = provider.streamMove(request).listen(
-        (event) {
-          onEvent(event);
-          if (event.kind == StreamEventKind.textDelta && event.text != null) {
-            textBuffer.write(event.text);
-          }
-          switch (event.kind) {
-            case StreamEventKind.toolCallCompleted:
-              // Providers normally emit at most one; count them so an
-              // ambiguous multi-call turn fails loudly instead of
-              // last-wins playing an arbitrary pick (see below).
-              toolCallCount++;
-              toolName = event.toolName;
-              toolArgsJson = event.toolArgsJson;
-            case StreamEventKind.error:
-            case StreamEventKind.errorRetry:
-              streamErrorKind ??= tryParseFailureKind(event.message) ??
-                  FailureKind.providerError;
-              streamErrorMessage ??= event.message;
-            case StreamEventKind.started:
-            case StreamEventKind.status:
-            case StreamEventKind.textDelta:
-            case StreamEventKind.toolCallDelta:
-            case StreamEventKind.usage:
-            case StreamEventKind.latency:
-            case StreamEventKind.done:
-              break;
-          }
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          streamFailure = error;
-          if (!finished.isCompleted) finished.complete();
-        },
-        onDone: () {
-          streamDone = true;
-          if (!finished.isCompleted) finished.complete();
-        },
-      );
+      subscription = provider
+          .streamMove(request)
+          .listen(
+            (event) {
+              onEvent(event);
+              if (event.kind == StreamEventKind.textDelta &&
+                  event.text != null) {
+                textBuffer.write(event.text);
+              }
+              switch (event.kind) {
+                case StreamEventKind.toolCallCompleted:
+                  // Providers normally emit at most one; count them so an
+                  // ambiguous multi-call turn fails loudly instead of
+                  // last-wins playing an arbitrary pick (see below).
+                  toolCallCount++;
+                  toolName = event.toolName;
+                  toolArgsJson = event.toolArgsJson;
+                case StreamEventKind.error:
+                case StreamEventKind.errorRetry:
+                  streamErrorKind ??=
+                      tryParseFailureKind(event.message) ??
+                      FailureKind.providerError;
+                  streamErrorMessage ??= event.message;
+                case StreamEventKind.started:
+                case StreamEventKind.status:
+                case StreamEventKind.textDelta:
+                case StreamEventKind.toolCallDelta:
+                case StreamEventKind.usage:
+                case StreamEventKind.latency:
+                case StreamEventKind.done:
+                  break;
+              }
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              streamFailure = error;
+              if (!finished.isCompleted) finished.complete();
+            },
+            onDone: () {
+              streamDone = true;
+              if (!finished.isCompleted) finished.complete();
+            },
+          );
     } catch (e) {
       timer.cancel();
       return ValidationOutcome(
@@ -469,7 +484,8 @@ class AgentRunner {
       // (non-retryable by default) instead of validating last-wins.
       return ValidationOutcome(
         kind: FailureKind.malformedArgs,
-        error: 'Model emitted $toolCallCount tool calls in one turn; '
+        error:
+            'Model emitted $toolCallCount tool calls in one turn; '
             'want exactly one "$chessMoveToolName" call.',
         rawText: rawText,
       );

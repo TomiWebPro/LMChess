@@ -401,11 +401,11 @@ class GamePump {
 
   /// Finishes the game: reports engine terminals, flushes stats, logs review.
   ///
-  /// Returns the score outcome (`'1-0'`/`'0-1'`/`'1/2-1/2'`/`'*'`), or `null`
-  /// when no terminal is available yet. Idempotent w.r.t. buffering: the
+  /// Returns the outcome and its review record, or `null` when the game
+  /// is still in progress. Idempotent w.r.t. buffering: the
   /// pending list is cleared after flushing. [backendLog]/[tournamentId]
   /// attach the logger and correlation IDs.
-  String? flushGameEnd({
+  ({String outcome, ReviewGame game})? flushGameEnd({
     required String whiteLabel,
     required String blackLabel,
     BackendLog? backendLog,
@@ -454,26 +454,25 @@ class GamePump {
       mode: 'standard',
       outcome: outcome,
     );
-    reviews.record(
-      ReviewGame(
-        id: '$gameId-${DateTime.now().millisecondsSinceEpoch}',
-        whiteLabel: whiteLabel,
-        blackLabel: blackLabel,
-        whiteAgentId: whiteSeatId,
-        blackAgentId: blackSeatId,
-        ucis: orch.moveHistory,
-        sans: List<String>.of(sans),
-        fens: List<String>.of(fens),
-        phrases: List<String?>.of(phrases),
-        fallbackFlags: List<bool>.of(fallbacks),
-      ),
+    final game = ReviewGame(
+      id: '$gameId-${DateTime.now().millisecondsSinceEpoch}',
+      whiteLabel: whiteLabel,
+      blackLabel: blackLabel,
+      whiteAgentId: whiteSeatId,
+      blackAgentId: blackSeatId,
+      ucis: List<String>.of(orch.moveHistory),
+      sans: List<String>.of(sans),
+      fens: List<String>.of(fens),
+      phrases: List<String?>.of(phrases),
+      fallbackFlags: List<bool>.of(fallbacks),
     );
+    reviews.record(game);
     effectiveLog.debug(
       'pump flush end outcome=$outcome seq=$applied',
       tag: 'game-pump',
       gameId: gameId,
       tournamentId: tournamentId,
     );
-    return outcome;
+    return (outcome: outcome, game: game);
   }
 }

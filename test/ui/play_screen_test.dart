@@ -11,9 +11,14 @@ import 'package:llm_chess_arena/src/app.dart' show ArenaApp;
 import 'package:llm_chess_arena/src/llm/mock_provider.dart';
 import 'package:llm_chess_arena/src/llm/tool_schema.dart' show MoveToolCall;
 import 'package:llm_chess_arena/src/llm/validation.dart' show FailureKind;
+import 'package:llm_chess_arena/src/review/engine_adapter.dart'
+    show EngineSources, HeuristicEvaluator;
 import 'package:llm_chess_arena/src/ui/backend_bridge.dart'
-    show clockProvider, turnProviderFactoryProvider;
-import 'package:llm_chess_arena/src/ui/widgets/boards.dart' show PlayerCard;
+    show clockProvider, ReviewEvaluatorHandle, ReviewGame, ReviewLog,
+        reviewEvaluatorFactoryProvider, reviewLogProvider,
+        turnProviderFactoryProvider, VariantReviewLog, variantReviewLogProvider;
+import 'package:llm_chess_arena/src/ui/screens/game_screen.dart' show GameScreen;
+import 'package:llm_chess_arena/src/ui/widgets/boards.dart' show EvalBar, PlayerCard;
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -180,6 +185,121 @@ void main() {
     });
 
     // -- Result state -------------------------------------------------------
+
+    testWidgets('both finished-game shortcuts open the exact game', (tester) async {
+      final games = ReviewLog();
+      await _pumpPlayApp(tester, overrides: [
+        ..._playOverrides(),
+        reviewLogProvider.overrideWithValue(games),
+        reviewEvaluatorFactoryProvider.overrideWithValue(() async =>
+            ReviewEvaluatorHandle(
+              evaluator: HeuristicEvaluator(),
+              resolvedSource: EngineSources.heuristic,
+            )),
+      ]);
+      await tester.tap(find.byTooltip('Stop'));
+      await tester.pumpAndSettle();
+      final finished = games.latest!;
+      games.record(const ReviewGame(id: 'another-game', whiteLabel: 'A', blackLabel: 'B'));
+      await tester.tap(find.descendant(
+        of: find.byType(AlertDialog), matching: find.text('Review game'),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('game-${finished.id}')), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      final shortcut = find.byKey(const ValueKey('game-review-button'));
+      expect(shortcut, findsOneWidget);
+      expect(tester.widget(shortcut), isA<FilledButton>());
+      expect(find.text('New game'), findsOneWidget);
+      // The shortcut still opens its game if the history is cleared or capped.
+      games.clear();
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('game-${finished.id}')), findsOneWidget);
+    });
+
+    testWidgets('evaluation follows the displayed ply when enabled in Setup', (tester) async {
+      tester.view.physicalSize = const Size(1400, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(ProviderScope(
+        overrides: _playOverrides(),
+        child: const MaterialApp(
+          home: GameScreen(
+            autostart: false,
+            showMovesFirst: true,
+            initialFen: '7k/8/8/3p4/4P3/8/8/K7 w - - 0 1',
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byType(EvalBar), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('game-setup-button')));
+      await tester.pumpAndSettle();
+      final evaluation = find.widgetWithText(SwitchListTile, 'Show evaluation');
+      expect(tester.widget<SwitchListTile>(evaluation).value, isFalse);
+      await tester.tap(find.text('Watch agents'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(evaluation).value, isTrue);
+      await tester.tap(find.text('Two players'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(evaluation);
+      await tester.tap(evaluation);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('game-setup-start')));
+      await tester.pumpAndSettle();
+
+      Future<void> tapSquare(String label) async {
+        await tester.tap(find.bySemanticsLabel(label));
+        await tester.pumpAndSettle();
+      }
+
+      await tapSquare('White piece on e4');
+      await tapSquare('Black piece on d5');
+      expect(tester.widget<EvalBar>(find.byType(EvalBar)).score, greaterThan(0));
+      await tester.tap(find.byTooltip('First position'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<EvalBar>(find.byType(EvalBar)).score, 0);
+      await tester.tap(find.byTooltip('Return to live position').first);
+      await tester.pumpAndSettle();
+      expect(tester.widget<EvalBar>(find.byType(EvalBar)).score, greaterThan(0));
+    });
+
+    testWidgets('turning off legal moves opens playable Chaotic chess', (tester) async {
+      final variants = VariantReviewLog();
+      await _pumpPlayApp(tester, overrides: [
+        ..._playOverrides(),
+        variantReviewLogProvider.overrideWithValue(variants),
+      ]);
+      await tester.tap(find.byTooltip('Stop'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('game-setup-button')));
+      await tester.pumpAndSettle();
+      final legal = find.widgetWithText(SwitchListTile, 'Legal moves only');
+      expect(tester.widget<SwitchListTile>(legal).value, isTrue);
+      await tester.tap(find.text('Two players'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(legal);
+      await tester.tap(legal);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('game-setup-start')));
+      await tester.pumpAndSettle();
+      expect(find.text('Chaotic game'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('White piece on e2'));
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Empty square e5'));
+      await tester.pumpAndSettle();
+      expect(find.text('e2e5'), findsOneWidget);
+      await tester.tap(find.text('Stop game'));
+      await tester.pumpAndSettle();
+      expect(variants.latest!.plies.single.attempt.uci, 'e2e5');
+      expect(variants.latest!.plies.single.wasLegal, isFalse);
+      expect(find.text('Review game'), findsOneWidget);
+    });
 
     testWidgets('terminal board: no crash on state changes', (tester) async {
       await _pumpPlayApp(tester);

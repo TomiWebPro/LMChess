@@ -70,11 +70,11 @@ class RetryPolicy {
 
   /// Serializes to JSON.
   Map<String, Object?> toJson() => {
-        'maxRetries': maxRetries,
-        'baseDelayMs': baseDelayMs,
-        'backoffFactor': backoffFactor,
-        'retryOn': [for (final kind in retryOn) kind.name],
-      };
+    'maxRetries': maxRetries,
+    'baseDelayMs': baseDelayMs,
+    'backoffFactor': backoffFactor,
+    'retryOn': [for (final kind in retryOn) kind.name],
+  };
 
   /// Parses from JSON; unknown failure-kind names are dropped, missing keys
   /// fall back to defaults. Never throws on maps produced by [toJson].
@@ -89,10 +89,7 @@ class RetryPolicy {
       baseDelayMs: asInt(json['baseDelayMs'], 500),
       backoffFactor: asDouble(json['backoffFactor'], 2.0),
       retryOn: rawRetryOn is List
-          ? [
-              for (final name in rawRetryOn)
-                ..._parseFailureKind('$name'),
-            ]
+          ? [for (final name in rawRetryOn) ..._parseFailureKind('$name')]
           : const [
               FailureKind.providerError,
               FailureKind.rateLimit,
@@ -150,19 +147,17 @@ class FallbackPolicy {
 
   /// Serializes to JSON.
   Map<String, Object?> toJson() => {
-        'enabled': enabled,
-        'mode': mode,
-        if (seed != null) 'seed': seed,
-      };
+    'enabled': enabled,
+    'mode': mode,
+    if (seed != null) 'seed': seed,
+  };
 
   /// Parses from JSON; missing keys fall back to defaults.
   factory FallbackPolicy.fromJson(Map json) {
     final seed = json['seed'];
     return FallbackPolicy(
       enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
-      mode: json['mode'] is String
-          ? json['mode'] as String
-          : modeRandomLegal,
+      mode: json['mode'] is String ? json['mode'] as String : modeRandomLegal,
       seed: seed is int ? seed : int.tryParse('$seed'),
     );
   }
@@ -276,8 +271,7 @@ class AgentConfig {
     if (retry.backoffFactor < 1) {
       problems.add('retry.backoffFactor must be >= 1.');
     }
-    if (fallback.enabled &&
-        fallback.mode != FallbackPolicy.modeRandomLegal) {
+    if (fallback.enabled && fallback.mode != FallbackPolicy.modeRandomLegal) {
       problems.add('fallback.mode "${fallback.mode}" is not supported.');
     }
     if (reasoningEffort != null &&
@@ -340,19 +334,22 @@ class AgentConfig {
       name: '${json['name'] ?? ''}',
       providerId: providerFrom(json['providerId']),
       model: '${json['model'] ?? ''}',
-      baseUrl:
-          json['baseUrl'] is String ? json['baseUrl'] as String : null,
-      apiKeyRef:
-          json['apiKeyRef'] is String ? json['apiKeyRef'] as String : null,
+      baseUrl: json['baseUrl'] is String ? json['baseUrl'] as String : null,
+      apiKeyRef: json['apiKeyRef'] is String
+          ? json['apiKeyRef'] as String
+          : null,
       temperature: asDouble(json['temperature'], 0.7),
       maxTokens: asInt(json['maxTokens'], 1024),
       timeoutMs: asInt(json['timeoutMs'], 60000),
-      retry: retryRaw is Map ? RetryPolicy.fromJson(retryRaw) : const RetryPolicy(),
+      retry: retryRaw is Map
+          ? RetryPolicy.fromJson(retryRaw)
+          : const RetryPolicy(),
       fallback: fallbackRaw is Map
           ? FallbackPolicy.fromJson(fallbackRaw)
           : const FallbackPolicy(),
-      systemPrompt:
-          json['systemPrompt'] is String ? json['systemPrompt'] as String : '',
+      systemPrompt: json['systemPrompt'] is String
+          ? json['systemPrompt'] as String
+          : '',
       customInstructions: json['customInstructions'] is String
           ? json['customInstructions'] as String
           : '',
@@ -499,27 +496,21 @@ String get agentToolName => chessMoveToolName;
 List<String> validateBaseUrl(String? baseUrl) {
   if (baseUrl == null) return const [];
   final parsed = Uri.tryParse(baseUrl);
-  if (parsed == null || !parsed.hasAuthority) {
-    return ['baseUrl "$baseUrl" is not a valid absolute URL.'];
+  if (parsed == null || !parsed.hasAuthority || parsed.host.isEmpty) {
+    return ['Enter an absolute API URL, including its host.'];
   }
   final problems = <String>[];
   final scheme = parsed.scheme.toLowerCase();
   if (scheme != 'http' && scheme != 'https') {
-    problems.add(
-      'baseUrl "$baseUrl" must use http or https (got "$scheme").',
-    );
+    problems.add('The API URL must use HTTP or HTTPS.');
   }
-  if (parsed.userInfo.isNotEmpty) {
+  if (parsed.userInfo.isNotEmpty || parsed.hasQuery || parsed.hasFragment) {
     problems.add(
-      'baseUrl "$baseUrl" must not embed userinfo (credentials in URLs '
-      'leak to logs and intermediaries).',
+      'Use an API URL without credentials, query parameters, or a fragment.',
     );
   }
   if (scheme == 'http' && !_isLoopbackHost(parsed.host)) {
-    problems.add(
-      'baseUrl "$baseUrl" uses plain http to a non-loopback host; '
-      'use https so API keys and prompts are encrypted in transit.',
-    );
+    problems.add('Use HTTPS for remote API endpoints.');
   }
   return problems;
 }
@@ -575,10 +566,10 @@ abstract class SecureKeyReader {
 Future<String> resolveApiKey(
   AgentConfig config,
   SecureKeyReader keyStore, {
+
   /// Optional sink for secure-store read failures ([ref], [error],
   /// [stackTrace]); defaults to a `dart:developer` log.
-  void Function(String ref, Object error, StackTrace stackTrace)?
-      onReadError,
+  void Function(String ref, Object error, StackTrace stackTrace)? onReadError,
 }) async {
   final ref = config.apiKeyRef;
   if (ref == null || ref.isEmpty) return '';

@@ -6,6 +6,8 @@
 /// semantics stability, rapid-tap safety, capped capacity.
 library;
 
+import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +18,7 @@ import 'package:llm_chess_arena/src/ui/backend_bridge.dart'
         ReviewEvaluatorHandle;
 import 'package:llm_chess_arena/src/ui/screens/review_screen.dart'
     show ReviewScreen;
+import 'package:llm_chess_arena/src/ui/widgets/chessboard.dart' show Chessboard;
 
 import '../support/arena_test_harness.dart' as harness;
 import '../support/semantics_invariants.dart';
@@ -74,6 +77,11 @@ Future<ReviewEvaluatorHandle> _quickEval() => Future.value(
       ),
     );
 
+List<Override> _pickerOverrides(ReviewLog review) => [
+  ...harness.telemetryOverrides(review: review),
+  reviewEvaluatorFactoryProvider.overrideWithValue(_quickEval),
+];
+
 /// Fake evaluator that throws synchronously.
 Future<ReviewEvaluatorHandle> _throwEval() =>
     Future<ReviewEvaluatorHandle>.error(StateError('evaluator crashed'));
@@ -126,7 +134,7 @@ void main() {
       );
       await _pumpShell(
         tester,
-        overrides: harness.telemetryOverrides(review: review),
+        overrides: _pickerOverrides(review),
       );
       // Dropdown label visible
       expect(find.text('Game'), findsAtLeastNWidgets(1));
@@ -154,10 +162,9 @@ void main() {
       );
       await _pumpShell(
         tester,
-        overrides: harness.telemetryOverrides(review: review),
+        overrides: _pickerOverrides(review),
       );
-      // Subtitle format: "{n} of {total}"
-      expect(find.textContaining('of '), findsOneWidget);
+      expect(find.text('1 recorded game · standard · 1 half-move'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
@@ -226,7 +233,7 @@ void main() {
   });
 
   group('key moments (§6.8)', () {
-    testWidgets('key-moments card title always exists after review',
+    testWidgets('empty key moments do not add a card',
         (tester) async {
       final review = ReviewLog();
       review.record(
@@ -250,13 +257,13 @@ void main() {
         ...harness.telemetryOverrides(review: review),
       ];
       await _pumpShell(tester, overrides: overrides);
-      expect(find.text('Key moments'), findsOneWidget);
+      expect(find.text('Key moments'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });
 
   group('replay slider (§6.8)', () {
-    testWidgets('MoveList card present after successful review', (tester) async {
+    testWidgets('right-drag seeks the board before the mouse button is released', (tester) async {
       final review = ReviewLog();
       review.record(
         ReviewGame(
@@ -278,8 +285,42 @@ void main() {
         reviewEvaluatorFactoryProvider.overrideWithValue(_quickEval),
         ...harness.telemetryOverrides(review: review),
       ];
-      await _pumpShell(tester, overrides: overrides);
+      await _pumpShell(tester, size: const Size(1500, 1000), overrides: overrides);
       expect(find.text('Moves'), findsOneWidget);
+      final chart = tester.widget<LineChart>(find.byType(LineChart));
+      final plot = tester.getRect(find.byKey(chart.chartRendererKey!));
+      final mouse = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await mouse.addPointer(location: plot.center);
+      await mouse.moveTo(plot.center + const Offset(2, 0));
+      await tester.pump();
+      expect(find.text('Ply 0 / 2'), findsOneWidget);
+
+      await mouse.down(plot.centerLeft + const Offset(2, 0));
+      await mouse.moveTo(plot.center);
+      await tester.pump();
+      expect(find.text('Ply 1 / 2'), findsOneWidget);
+      expect(tester.widget<Chessboard>(find.byType(Chessboard)).lastTo, 'e4');
+      expect(find.byTooltip('Evaluation before and after the move'), findsOneWidget);
+      expect(find.text('Move details'), findsNothing);
+
+      await mouse.moveTo(plot.centerRight - const Offset(2, 0));
+      await tester.pump();
+      expect(find.text('Ply 2 / 2'), findsOneWidget);
+      expect(tester.widget<Chessboard>(find.byType(Chessboard)).lastTo, 'e5');
+      await mouse.up();
+      await mouse.removePointer();
+
+      final primary = await tester.startGesture(
+        plot.centerRight - const Offset(2, 0),
+        kind: PointerDeviceKind.mouse,
+      );
+      await primary.moveTo(plot.centerLeft + const Offset(2, 0));
+      await tester.pump();
+      expect(find.text('Ply 0 / 2'), findsOneWidget);
+      await primary.up();
       expect(tester.takeException(), isNull);
     });
   });
@@ -290,12 +331,12 @@ void main() {
       final review = ReviewLog();
       await _pumpShell(
         tester,
-        overrides: harness.telemetryOverrides(review: review),
+        overrides: _pickerOverrides(review),
       );
       // Simulate tab-switch away
       await tester.pumpWidget(
         ProviderScope(
-            overrides: harness.telemetryOverrides(review: review),
+            overrides: _pickerOverrides(review),
             child: MaterialApp(
                 home: const Scaffold(body: Center(child: Text('Away'))))),
       );
@@ -304,7 +345,7 @@ void main() {
       // Simulate tab-switch back
       await _pumpShell(
         tester,
-        overrides: harness.telemetryOverrides(review: review),
+        overrides: _pickerOverrides(review),
       );
       expect(tester.takeException(), isNull);
     });
@@ -316,9 +357,42 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('wide layout renders full column', (tester) async {
-      await _pumpShell(tester, size: const Size(1400, 1000));
-      expect(tester.takeException(), isNull);
+    testWidgets('review keeps the square board visible across viewport sizes',
+        (tester) async {
+      final review = ReviewLog()
+        ..record(
+          ReviewGame(
+            id: 'desktop-fit',
+            whiteLabel: 'White',
+            blackLabel: 'Black',
+            mode: 'standard',
+            ucis: const ['e2e4'],
+            sans: const ['e4'],
+            fens: const [
+              'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2',
+            ],
+            phrases: const [null],
+            fallbackFlags: const [false],
+          ),
+        );
+      const size = Size(2400, 680);
+      await _pumpShell(tester, size: size, overrides: _pickerOverrides(review));
+      await tester.pumpAndSettle();
+      for (final viewport in [
+        size,
+        const Size(1280, 575),
+        const Size(800, 640),
+        const Size(390, 720),
+        const Size(2560, 1400),
+      ]) {
+        tester.view.physicalSize = viewport;
+        await tester.pumpAndSettle();
+        final board = tester.getRect(find.byType(Chessboard));
+        expect(board.width, greaterThan(250));
+        expect(board.width, closeTo(board.height, 0.01));
+        expect(board.bottom, lessThan(viewport.height));
+        expect(tester.takeException(), isNull);
+      }
     });
 
     testWidgets('theme change during review does not crash', (tester) async {
@@ -380,7 +454,7 @@ void main() {
       );
       await _pumpShell(
         tester,
-        overrides: harness.telemetryOverrides(review: review),
+        overrides: _pickerOverrides(review),
       );
       final cap = captureSemanticsSafe(tester);
       // At minimum, there should be square-label semantics nodes
@@ -420,7 +494,7 @@ void main() {
       }
       await _pumpShell(
         tester,
-        overrides: harness.telemetryOverrides(review: review),
+        overrides: _pickerOverrides(review),
       );
       // After cap enforcement, header shows "{20} recorded games"
       expect(find.textContaining('recorded games'), findsOneWidget);
@@ -462,7 +536,7 @@ void main() {
       );
       await _pumpShell(
         tester,
-        overrides: harness.telemetryOverrides(review: review),
+        overrides: _pickerOverrides(review),
       );
       expect(tester.takeException(), isNull);
     });

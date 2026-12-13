@@ -1,4 +1,4 @@
-﻿/// Small shared widgets used across play/watch/arena/review screens, plus
+/// Small shared widgets used across play/watch/arena/review screens, plus
 /// the responsive board+panel layout contract.
 ///
 /// ## Responsive rule (applies everywhere a board meets a side panel)
@@ -128,6 +128,7 @@ class _DebouncedBreakpointState<T> extends State<DebouncedBreakpoint<T>> {
   @override
   Widget build(BuildContext context) => widget.builder(context, _stable);
 }
+
 /// Formats a clock value in seconds as `m:ss` (or `h:mm:ss` past one hour).
 String formatClock(int totalSeconds) {
   final s = math.max(0, totalSeconds);
@@ -218,10 +219,7 @@ class BoardPanelLayout extends StatelessWidget {
             // its share instead.
             return Column(
               children: <Widget>[
-                Flexible(
-                  flex: 3,
-                  child: SingleChildScrollView(child: board),
-                ),
+                Flexible(flex: 3, child: SingleChildScrollView(child: board)),
                 const SizedBox(height: 12),
                 Flexible(flex: 4, child: panel),
               ],
@@ -238,6 +236,9 @@ class BoardPanelLayout extends StatelessWidget {
 /// (e.g. `gpt-4 · t=0.7`), and a [clockSeconds] countdown. The active side's
 /// card gets an accent border via [isActive].
 class PlayerCard extends StatelessWidget {
+  /// Height of a player row alongside the board.
+  static const double height = 54;
+
   /// Creates a player card.
   const PlayerCard({
     super.key,
@@ -275,123 +276,120 @@ class PlayerCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final card = SizedBox(
-      height: 68,
+      height: height,
       child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isActive
+                ? theme.colorScheme.primary
+                : theme.colorScheme.outlineVariant,
+          ),
           color: isActive
-              ? theme.colorScheme.primary
-              : theme.colorScheme.outlineVariant,
-          width: isActive ? 2 : 1,
+              ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
+              : theme.colorScheme.surface,
         ),
-        color: isActive
-            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.35)
-            : theme.colorScheme.surface,
-      ),
-      child: Row(
-        children: <Widget>[
-          CircleAvatar(
-            radius: 18,
-            child: Icon(
-              isHuman ? Icons.person : Icons.smart_toy_outlined,
-              size: 20,
+        child: Row(
+          children: <Widget>[
+            CircleAvatar(
+              radius: 16,
+              backgroundColor: theme.colorScheme.surfaceContainerHighest,
+              foregroundColor: theme.colorScheme.onSurfaceVariant,
+              child: Icon(
+                isHuman ? Icons.person : Icons.smart_toy_outlined,
+                size: 17,
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: isWhite ? Colors.white : Colors.black,
-                        border: Border.all(color: Colors.grey),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        name,
-                        style: theme.textTheme.titleSmall,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-                if (subtitle.isNotEmpty)
-                  Text(
-                    subtitle,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                if (subtitle.isEmpty)
-                  Text(
-                    ' ',
-                    style: theme.textTheme.bodySmall,
-                  ),
-              ],
-            ),
-          ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 64),
-            child: clockSeconds != null
-                ? ExcludeSemantics(
-                    // The countdown repaints (and would re-announce) on every
-                    // second while a timed game runs. A 1 Hz live text node
-                    // spams screen readers and churns the semantics tree on
-                    // every tick, which widens the Windows
-                    // accessibility-bridge crash window
-                    // (flutter/flutter#175041: the bridge fatally mishandles
-                    // updates that race node churn). The clock is decorative
-                    // — the mover, position, and result are all announced
-                    // through stable nodes — so it stays purely visual.
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: isActive
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        formatClock(clockSeconds!),
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                          color: isActive
-                              ? theme.colorScheme.onPrimary
-                              : theme.colorScheme.onSurface,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isWhite ? Colors.white : Colors.black,
+                          border: Border.all(color: Colors.grey),
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          name,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (subtitle.isNotEmpty)
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
-      ),
+                ],
+              ),
+            ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 64),
+              child: clockSeconds != null
+                  ? ExcludeSemantics(
+                      // The countdown repaints (and would re-announce) on every
+                      // second while a timed game runs. A 1 Hz live text node
+                      // spams screen readers and churns the semantics tree on
+                      // every tick, which widens the Windows
+                      // accessibility-bridge crash window
+                      // (flutter/flutter#175041: the bridge fatally mishandles
+                      // updates that race node churn). The clock is decorative
+                      // — the mover, position, and result are all announced
+                      // through stable nodes — so it stays purely visual.
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isActive
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          formatClock(clockSeconds!),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                            color: isActive
+                                ? theme.colorScheme.onPrimary
+                                : theme.colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ),
       ),
     );
     if (onTap == null) return card;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
-      child: Tooltip(
-        message: 'Tap to swap seats',
-        child: card,
-      ),
+      child: Tooltip(message: 'Tap to swap seats', child: card),
     );
   }
 }
@@ -521,10 +519,7 @@ class MoveList extends StatelessWidget {
                   mark,
                   style: theme.textTheme.labelSmall?.copyWith(
                     fontWeight: FontWeight.w800,
-                    color: qualityColorFor(
-                      mark,
-                      brightness: theme.brightness,
-                    ),
+                    color: qualityColorFor(mark, brightness: theme.brightness),
                   ),
                 ),
               ),
@@ -534,12 +529,15 @@ class MoveList extends StatelessWidget {
               Semantics(
                 container: true,
                 excludeSemantics: true,
-                label: 'error',
-                child: Text(
-                  '⚠',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    color: theme.colorScheme.error,
+                label: 'Fallback move',
+                child: Tooltip(
+                  message: 'Fallback move',
+                  child: Text(
+                    '⚠',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: theme.colorScheme.error,
+                    ),
                   ),
                 ),
               ),

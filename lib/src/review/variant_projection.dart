@@ -110,16 +110,15 @@ class VariantProjection {
     required PieceColor? winner,
     required Set<VariantProjectionIssue> issues,
     required int totalRoyalCombinations,
-  }) =>
-      VariantProjection(
-        positions: const <VariantProjectedPosition>[],
-        issues: issues,
-        transforms: const <String>[],
-        totalRoyalCombinations: totalRoyalCombinations,
-        sampledRoyalCombinations: 0,
-        terminal: true,
-        terminalWinner: winner,
-      );
+  }) => VariantProjection(
+    positions: const <VariantProjectedPosition>[],
+    issues: issues,
+    transforms: const <String>[],
+    totalRoyalCombinations: totalRoyalCombinations,
+    sampledRoyalCombinations: 0,
+    terminal: true,
+    terminalWinner: winner,
+  );
 
   /// Fraction of royal combinations actually evaluated.
   double get coverage => totalRoyalCombinations == 0
@@ -153,8 +152,12 @@ class VariantPositionProjector {
     final issues = <VariantProjectionIssue>{};
 
     if (whiteKings.isEmpty || blackKings.isEmpty) {
-      if (whiteKings.isEmpty) issues.add(VariantProjectionIssue.missingWhiteKing);
-      if (blackKings.isEmpty) issues.add(VariantProjectionIssue.missingBlackKing);
+      if (whiteKings.isEmpty) {
+        issues.add(VariantProjectionIssue.missingWhiteKing);
+      }
+      if (blackKings.isEmpty) {
+        issues.add(VariantProjectionIssue.missingBlackKing);
+      }
       if (whiteKings.isEmpty && blackKings.isEmpty) {
         issues.add(VariantProjectionIssue.missingBothKings);
       }
@@ -175,12 +178,7 @@ class VariantPositionProjector {
     }
 
     final normalized = _normalizePawns(board, issues);
-    final pairs = _royalPairs(
-      whiteKings,
-      blackKings,
-      total,
-      issues,
-    );
+    final pairs = _royalPairs(whiteKings, blackKings, total, issues);
     final standard = board.toStandardPosition();
     final castling = standard?.castling ?? const <String>{};
     final positions = <VariantProjectedPosition>[];
@@ -193,7 +191,13 @@ class VariantPositionProjector {
       squares[pair.$2] = blackKing;
       final fen = _fenFor(squares, board, castling);
       try {
-        parseFen(fen);
+        final position = parseFen(fen);
+        // Chaotic play can leave the side that just moved in check,
+        // including adjacent kings. Standard Stockfish cannot search it.
+        if (position.isInCheck(position.sideToMove.opposite)) {
+          issues.add(VariantProjectionIssue.unsupportedProjection);
+          continue;
+        }
       } catch (error) {
         issues.add(VariantProjectionIssue.unsupportedProjection);
         AppLog.current.warning(
@@ -204,12 +208,14 @@ class VariantPositionProjector {
         );
         continue;
       }
-      positions.add(VariantProjectedPosition(
-        fen: fen,
-        whiteKingSquare: pair.$1.name,
-        blackKingSquare: pair.$2.name,
-        notes: normalized.transforms,
-      ));
+      positions.add(
+        VariantProjectedPosition(
+          fen: fen,
+          whiteKingSquare: pair.$1.name,
+          blackKingSquare: pair.$2.name,
+          notes: normalized.transforms,
+        ),
+      );
     }
 
     return VariantProjection(
@@ -218,8 +224,9 @@ class VariantPositionProjector {
       transforms: normalized.transforms,
       totalRoyalCombinations: total,
       sampledRoyalCombinations: pairs.length,
-      unsupportedReason:
-          positions.isEmpty ? 'no royal projection produced a valid FEN' : null,
+      unsupportedReason: positions.isEmpty
+          ? 'no royal projection produced a valid FEN'
+          : null,
     );
   }
 
@@ -348,10 +355,7 @@ class _Normalized {
   final List<String> transforms;
 }
 
-bool _tupleLess(
-  (int, int, int, String) a,
-  (int, int, int, String) b,
-) {
+bool _tupleLess((int, int, int, String) a, (int, int, int, String) b) {
   if (a.$1 != b.$1) return a.$1 < b.$1;
   if (a.$2 != b.$2) return a.$2 < b.$2;
   if (a.$3 != b.$3) return a.$3 < b.$3;

@@ -126,7 +126,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('Attempt e2e4'), findsOneWidget);
-    expect(find.textContaining('standard'), findsWidgets);
+    expect(find.text(game.plies[0].selected.title), findsOneWidget);
     expect(find.text('Pipeline events (${game.plies[0].events.length})'),
         findsOneWidget);
     expect(find.bySemanticsLabel('White piece on e4'), findsOneWidget);
@@ -137,7 +137,7 @@ void main() {
 
     expect(find.text('Attempt e2e7'), findsOneWidget);
     expect(
-      find.textContaining(game.plies[1].selected.strategyId),
+      find.text(game.plies[1].selected.title),
       findsWidgets,
     );
     expect(tester.takeException(), isNull);

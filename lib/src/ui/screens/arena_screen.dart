@@ -60,6 +60,7 @@ import '../../arena/elo.dart';
 import '../../arena/scheduler.dart';
 import '../../arena/tournament.dart';
 import '../../chess/position.dart';
+import '../../game/clock.dart';
 import '../../game/orchestrator.dart';
 import '../../theme/board_theme.dart';
 import '../../theme/piece_theme.dart';
@@ -74,6 +75,7 @@ import '../backend/telemetry_logs.dart';
 import '../providers/backend_providers.dart';
 import '../providers/orchestrator_adapter.dart';
 import '../ui_models.dart';
+import '../widgets/activity_panel.dart' show redactSecrets;
 import '../widgets/boards.dart';
 import '../widgets/chessboard.dart';
 
@@ -233,7 +235,7 @@ String _gameStatusText(TournamentGameRef ref, _LiveGame live) {
       final label = live.resultLabel ?? 'finished';
       return live.reason.isEmpty ? label : '$label · ${live.reason}';
     case TournamentGameStatus.failed:
-      return 'failed';
+      return 'Failed';
     case TournamentGameStatus.cancelled:
       final label = live.resultLabel;
       if (live.status == 'finished' && label != null) {
@@ -319,6 +321,7 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
 
   /// Games per pairing.
   int _gamesPerPairing = 2;
+  int _clockMinutes = 0;
 
   /// Chaos-variant mutations enabled.
   bool _chaos = false;
@@ -440,32 +443,84 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
       themeRegistryProvider.select((r) => r.pieceTheme),
     );
     final state = _state;
+    final config = _buildConfig(agents);
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          _buildConfig(agents),
-          if (state == null)
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'Configure the tournament above, then press Start. '
-                  'Games run with real orchestrators — mock agents need '
-                  'no keys.',
-                ),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final results = state == null
+              ? null
+              : LayoutBuilder(
+                  builder: (context, region) {
+                    final progress = _buildProgress(state);
+                    final standings = _buildStandings(state);
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (region.maxWidth >= 1240)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 2, child: progress),
+                              const SizedBox(width: 12),
+                              Expanded(flex: 3, child: standings),
+                            ],
+                          )
+                        else ...[
+                          progress,
+                          const SizedBox(height: 12),
+                          standings,
+                        ],
+                        const SizedBox(height: 12),
+                        _buildGrid(state, boardTheme, pieceTheme),
+                      ],
+                    );
+                  },
+                );
+          final sideBySide = results != null && constraints.maxWidth >= 1200;
+          return Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: results == null ? 720 : 1540,
               ),
-            )
-          else ...<Widget>[
-            const SizedBox(height: 16),
-            _buildProgress(state),
-            const SizedBox(height: 16),
-            _buildStandings(state),
-            const SizedBox(height: 16),
-            _buildGrid(state, boardTheme, pieceTheme),
-          ],
-        ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      'Tournament',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  if (sideBySide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(width: 440, child: config),
+                        const SizedBox(width: 20),
+                        Expanded(child: results),
+                      ],
+                    )
+                  else ...[
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 720),
+                        child: config,
+                      ),
+                    ),
+                    if (results != null) ...[
+                      const SizedBox(height: 12),
+                      results,
+                    ],
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -478,11 +533,45 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
     final totalGames = pairs * _gamesPerPairing * _rounds;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text('Tournament', style: theme.textTheme.titleMedium),
+            Text('Tournament setup', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              picked < 2
+                  ? 'Select at least two agents'
+                  : '$picked agents selected',
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final a in agents)
+                  FilterChip(
+                    label: Text(a.name),
+                    selected: _selected.contains(a.id),
+                    onSelected: _running
+                        ? null
+                        : (v) => setState(() {
+                            if (v) {
+                              _selected.add(a.id);
+                            } else {
+                              _selected.remove(a.id);
+                            }
+                          }),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextButton.icon(
+              onPressed: () => Navigator.pushNamed(context, ArenaRoutes.agents),
+              icon: const Icon(Icons.person_add_alt_1_outlined),
+              label: const Text('Manage agents'),
+            ),
             const SizedBox(height: 12),
             TextField(
               controller: _name,
@@ -519,14 +608,27 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
                     DropdownMenuEntry(value: 2, label: '2'),
                     DropdownMenuEntry(value: 4, label: '4'),
                   ],
-                  onSelected: (v) =>
-                      setState(() => _gamesPerPairing = v ?? 2),
+                  onSelected: (v) => setState(() => _gamesPerPairing = v ?? 2),
+                ),
+                DropdownMenu<int>(
+                  enabled: !_running,
+                  label: const Text('Clock'),
+                  initialSelection: _clockMinutes,
+                  dropdownMenuEntries: const [
+                    DropdownMenuEntry(value: 0, label: 'Untimed'),
+                    DropdownMenuEntry(value: 5, label: '5 min per side'),
+                    DropdownMenuEntry(value: 10, label: '10 min per side'),
+                    DropdownMenuEntry(value: 30, label: '30 min per side'),
+                  ],
+                  onSelected: (value) =>
+                      setState(() => _clockMinutes = value ?? 0),
                 ),
                 FilterChip(
                   label: const Text('Chaos variants'),
                   selected: _chaos,
-                  onSelected:
-                      _running ? null : (v) => setState(() => _chaos = v),
+                  onSelected: _running
+                      ? null
+                      : (v) => setState(() => _chaos = v),
                 ),
               ],
             ),
@@ -549,40 +651,19 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
               ],
             ),
             Text(
-              '$pairs pairing(s) × $_gamesPerPairing game(s) × $_rounds '
-              'round(s) = $totalGames game(s). Colors alternate per pairing.',
+              '$totalGames ${totalGames == 1 ? 'game' : 'games'} scheduled',
               style: theme.textTheme.bodySmall,
             ),
-            const SizedBox(height: 8),
-            Text('Agents', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 20),
             Wrap(
               spacing: 8,
-              children: <Widget>[
-                for (final a in agents)
-                  FilterChip(
-                    label: Text(a.name),
-                    selected: _selected.contains(a.id),
-                    onSelected: _running
-                        ? null
-                        : (v) => setState(() {
-                              if (v) {
-                                _selected.add(a.id);
-                              } else {
-                                _selected.remove(a.id);
-                              }
-                            }),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
+              runSpacing: 8,
               children: <Widget>[
                 FilledButton.icon(
                   onPressed: (picked < 2 || _running) ? null : _start,
                   icon: const Icon(Icons.play_arrow),
                   label: const Text('Start tournament'),
                 ),
-                const SizedBox(width: 8),
                 if (_running)
                   TextButton.icon(
                     onPressed: _cancelling ? null : _cancel,
@@ -601,6 +682,14 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
   Widget _buildProgress(TournamentState state) {
     final theme = Theme.of(context);
     final config = state.config;
+    final failures = state.games.where(
+      (game) => game.status == TournamentGameStatus.failed,
+    );
+    final reasons = failures
+        .map((game) => _live[game.gameId]?.reason)
+        .whereType<String>()
+        .where((reason) => reason.isNotEmpty)
+        .toSet();
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -630,21 +719,23 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              '$_completed/$_total games done · concurrency '
-              '${config.maxConcurrentGames}',
-              style: theme.textTheme.bodySmall,
-            ),
-            if (_notice != null) ...<Widget>[
-              const SizedBox(height: 6),
-              Text(
-                _notice!,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: _noticeIsError
-                      ? theme.colorScheme.error
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
+              _notice ?? '$_completed of $_total games processed',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: _noticeIsError
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.onSurfaceVariant,
               ),
-            ],
+            ),
+            if (reasons.length == 1)
+              Text(
+                redactSecrets(reasons.single),
+                style: theme.textTheme.bodySmall,
+              )
+            else if (reasons.length > 1)
+              Text(
+                'Open a failed game for details.',
+                style: theme.textTheme.bodySmall,
+              ),
           ],
         ),
       ),
@@ -707,13 +798,6 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
                   ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Elo is session-scoped per mode ladder. Ratings are '
-              'provisional below 10 games, and Elo differences under ~30 '
-              'games per agent are mostly noise.',
-              style: theme.textTheme.bodySmall,
-            ),
           ],
         ),
       ),
@@ -729,7 +813,7 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth.isFinite ? constraints.maxWidth : 800;
-        final targetCols = w > 1100 ? 3 : (w >= 700 ? 2 : 1);
+        final targetCols = (w / 360).ceil().clamp(1, 8);
         return DebouncedBreakpoint<int>(
           target: targetCols,
           builder: (context, cols) {
@@ -737,7 +821,7 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: cols,
+                crossAxisCount: cols.clamp(1, targetCols),
                 mainAxisSpacing: 12,
                 crossAxisSpacing: 12,
                 childAspectRatio: 0.92,
@@ -770,8 +854,16 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
                               Flexible(
                                 child: Text(
                                   _gameStatusText(gameRef, live),
-                                  style:
-                                      Theme.of(context).textTheme.labelSmall,
+                                  style: Theme.of(context).textTheme.labelSmall
+                                      ?.copyWith(
+                                        color:
+                                            gameRef.status ==
+                                                TournamentGameStatus.failed
+                                            ? Theme.of(context)
+                                                  .colorScheme
+                                                  .error
+                                            : null,
+                                      ),
                                   overflow: TextOverflow.ellipsis,
                                   maxLines: 1,
                                   textAlign: TextAlign.right,
@@ -822,16 +914,21 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
     if (picked.length < 2) return; // Button is disabled; double-guard.
     final pairs = picked.length * (picked.length - 1) ~/ 2;
     final mode = _chaos ? 'chaotic' : 'standard';
-    final seed = widget.initialSeed ?? (_clock().millisecondsSinceEpoch & 0x7fffffff);
+    final seed =
+        widget.initialSeed ?? (_clock().millisecondsSinceEpoch & 0x7fffffff);
     final config = TournamentConfig(
       id: const Uuid().v4(),
       name: _name.text.trim().isEmpty ? 'Tournament' : _name.text.trim(),
       agentIds: <String>[for (final a in picked) a.id],
       games: pairs * _gamesPerPairing * _rounds,
-      timeControlJson: const <String, Object?>{
-        'kind': 'fixed',
-        'initialMs': 600000,
-      },
+      timeControlJson:
+          (_clockMinutes == 0
+                  ? const TimeControl.none()
+                  : TimeControl(
+                      type: TimeControlType.fixed,
+                      initialMs: _clockMinutes * 60000,
+                    ))
+              .toJson(),
       mode: mode,
       maxConcurrentGames: _concurrency.round(),
       colorAlternation: true,
@@ -901,14 +998,12 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
             .length;
         setState(() {
           _running = false;
-          final failureNote =
-              failed == 0 ? '' : ' Â· $failed infrastructure failure(s)';
+          final failureNote = failed == 0 ? '' : ' · $failed failed';
           _noticeIsError = failed > 0;
           _notice = _cancelling
               ? 'Cancelled after $played/${finished.games.length} played '
-                  'games.'
-              : 'Finished: $played/${finished.games.length} games with '
-                  'results$failureNote.';
+                    'games.'
+              : '$played of ${finished.games.length} games completed$failureNote';
         });
       } catch (error) {
         // A throwing run() must not leave the screen stuck on "running" with
@@ -918,7 +1013,7 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
           _running = false;
           _cancelling = false;
           _noticeIsError = true;
-          _notice = 'Tournament run failed: $error';
+          _notice = 'Tournament stopped. ${redactSecrets('$error')}';
         });
       }
     }());
@@ -1143,7 +1238,9 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
       } else if (summary.result != null) {
         live.status = 'finished';
         live.resultLabel = lastOutcome == '*' ? 'draw' : lastOutcome;
-        live.reason = lastReason;
+        live.reason = lastReason == 'maxMoves'
+            ? '$arenaMoveLimit-move limit reached'
+            : lastReason;
         final eloResult = _eloResult(summary.result);
         if (eloResult != null) {
           _elo.updateAfterGame(
@@ -1222,9 +1319,7 @@ class _GameDetailDialog extends ConsumerWidget {
       listenable: ticker,
       builder: (context, _) {
         final theme = Theme.of(context);
-        final replay = ref.read(variantReviewLogProvider).byId(
-          gameRef.gameId,
-        );
+        final replay = ref.read(variantReviewLogProvider).byId(gameRef.gameId);
         return AlertDialog(
           title: Text(
             '${live.label} · ${live.whiteLabel} vs ${live.blackLabel}',
@@ -1255,12 +1350,19 @@ class _GameDetailDialog extends ConsumerWidget {
                         label: 'Status',
                         value: _gameStatusText(gameRef, live),
                       ),
-                      StatChip(
-                        label: 'Mode',
-                        value: live.mode,
-                      ),
+                      StatChip(label: 'Mode', value: live.mode),
                     ],
                   ),
+                  if (gameRef.status == TournamentGameStatus.failed &&
+                      live.reason.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      redactSecrets(live.reason),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
                   if (live.mode == 'chaotic' &&
                       live.interpretations.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 6),
@@ -1281,16 +1383,7 @@ class _GameDetailDialog extends ConsumerWidget {
                     maxHeight: 240,
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    tournamentName,
-                    style: theme.textTheme.labelSmall,
-                  ),
-                  Text(
-                    'Fallback plies are marked and unattributed. Standard '
-                    'moves are SAN; chaotic plies are the attempted UCI '
-                    '(the interpretation may have resolved differently).',
-                    style: theme.textTheme.bodySmall,
-                  ),
+                  Text(tournamentName, style: theme.textTheme.labelSmall),
                 ],
               ),
             ),

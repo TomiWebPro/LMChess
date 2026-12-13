@@ -5,6 +5,11 @@ Code reference: `lib/src/review/embedded_engine.dart`
 (`EmbeddedEngine`, `EngineAttributions`);
 fetcher: `tool/download_stockfish.dart`.
 
+Web Review uses the bundled single-threaded Stockfish.js Lite worker in
+[`web/stockfish`](../web/stockfish/README.md). If the worker cannot start,
+the heuristic supplies a position graph and leaves move grades and accuracy
+unrated. The native distribution is described below.
+
 ## Packaging strategy (chosen)
 
 - **Binaries are gitignored, not committed.** The 7 `sf_19` binaries total

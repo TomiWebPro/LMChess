@@ -93,6 +93,7 @@ void main() {
 
       await _pumpShell(
         tester,
+        size: const Size(2420, 1270),
         overrides: harness.telemetryOverrides(stats: stats, quality: quality),
       );
       // Empty state gone — "No stats yet" absent.
@@ -102,6 +103,8 @@ void main() {
       expect(find.textContaining('Error categories'), findsOneWidget);
       expect(find.textContaining('Latency histogram'), findsOneWidget);
       expect(find.textContaining('Quality distribution'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('Error categories')).dy,
+          tester.getTopLeft(find.text('Quality distribution')).dy);
       expect(tester.takeException(), isNull);
     });
 

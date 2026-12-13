@@ -1,4 +1,4 @@
-﻿/// [ReviewScreen]: post-game analysis over real review records.
+/// [ReviewScreen]: post-game analysis over real review records.
 ///
 /// Games come from [ReviewLog] (written by play/watch and standard arena
 /// games); a picker selects among the latest 20, and the screen re-runs
@@ -12,35 +12,33 @@
 /// Every dependent view follows the replay cursor (`_ply` = applied plies,
 /// 0 = start): quality chip + tier + White-relative evals for the last
 /// applied move, the clamped eval graph (mate anchors saturate), before/
-/// after boards with the last-move highlight, the move record (UCI/SAN,
-/// redacted agent phrase, fallback flag, [classify] rationale), accuracy +
+/// after boards with the last-move highlight, accuracy +
 /// summary card, key moments (tap jumps the cursor) and a clickable
 /// [MoveList] with quality marks. The resolved evaluation **source** and
 /// any fallback reason are always rendered next to the scores — heuristic
 /// estimates are never presented as engine output. Each review run owns
 /// its evaluator handle and disposes it (Stockfish process included) when
 /// replaced or the screen goes away.
-///
-/// **Wiring point**: [ReviewGame] records UCI/SAN/phrase/fallback only —
-/// raw tool-call JSON per ply is not stored, so this screen has no "raw
-/// call" card; add the JSON trace to the recorder when capture lands.
 library;
 
 import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kPrimaryMouseButton, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../review/engine_adapter.dart' show EngineSources;
-import '../../review/quality.dart' show MoveQuality;
+import '../../review/quality.dart' show qualityDisplayName;
 import '../../review/wintr_review.dart';
 import '../../theme/registry.dart';
 import '../backend_bridge.dart';
 import '../widgets/activity_panel.dart' show redactSecrets;
 import '../widgets/boards.dart';
 import '../widgets/chessboard.dart';
+import '../widgets/review_summary.dart';
 import '../widgets/scrub_shortcuts.dart';
 import '../widgets/tab_visibility.dart';
 import 'variant_replay_screen.dart';
@@ -48,7 +46,13 @@ import 'variant_replay_screen.dart';
 /// Post-game review: replay, evals, move record, commentary, accuracy.
 class ReviewScreen extends ConsumerStatefulWidget {
   /// Creates the review screen.
-  const ReviewScreen({super.key});
+  const ReviewScreen({super.key, this.onOpenGame, this.initialGame});
+
+  /// Opens the game room from the empty review library.
+  final VoidCallback? onOpenGame;
+
+  /// Opens a specific finished game when coming from the game room.
+  final ReviewGame? initialGame;
 
   @override
   ConsumerState<ReviewScreen> createState() => _ReviewScreenState();
@@ -74,6 +78,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   /// Report for the last completed run.
   ReviewReport? _report;
+  final _evalPlotKey = GlobalKey();
 
   /// Resolved evaluator for the displayed report (disposed on replace).
   ReviewEvaluatorHandle? _handle;
@@ -140,10 +145,19 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     super.dispose();
   }
 
-  /// Selects the newest record when none/stale is selected; with [run],
+  List<ReviewGame> get _games {
+    final games = _reviewLog.games;
+    final initial = widget.initialGame;
+    if (initial == null) return games;
+    // Keep the game requested by the shortcut even if the history cap rolled
+    // it out while the user was on another tab.
+    return [initial, ...games.where((game) => game.id != initial.id)];
+  }
+
+  /// Selects the requested or newest record when none/stale is selected; with [run],
   /// starts a review when the current selection has no report yet.
   void _ensureSelected({required bool run}) {
-    final games = _reviewLog.games;
+    final games = _games;
     if (games.isEmpty) {
       if (_gameId != null || _game != null) {
         setState(() {
@@ -184,7 +198,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   /// whose record fell off the capped log.
   void _onLogChanged() {
     if (!mounted) return;
-    final games = _reviewLog.games;
+    final games = _games;
     if (games.isEmpty) {
       _ensureSelected(run: false);
       return;
@@ -250,7 +264,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   /// Re-checks the log and keeps the selection when it still exists.
   void _refreshList() {
-    final games = _reviewLog.games;
+    final games = _games;
     if (games.isEmpty) {
       setState(() {
         _game = null;
@@ -280,7 +294,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (!_visible) return; // Hidden tab: no evaluator work.
     final game = _game;
     final token = ++_runToken;
-    if (game == null) {
+    if (game == null || game.ucis.isEmpty) {
+      final previous = _handle;
+      _handle = null;
+      if (previous != null) unawaited(previous.dispose());
       setState(() {
         _report = null;
         _error = null;
@@ -295,8 +312,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     });
     final previous = _handle;
     _handle = null;
-    if (previous != null) await previous.dispose();
     try {
+      if (previous != null) await previous.dispose();
+      if (!mounted || token != _runToken) return;
       final handle = await _evalFactory();
       if (!mounted || token != _runToken) {
         await handle.dispose();
@@ -310,7 +328,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       if (!mounted || token != _runToken) return;
       _qualityLog.setAll(<String>[
         for (final move in report.moves)
-          qualityMarkFor(move.assessment.quality),
+          if (move.supported) qualityMarkFor(move.assessment.quality),
       ]);
       setState(() {
         _report = report;
@@ -327,7 +345,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final games = _reviewLog.games;
+    final games = _games;
     if (games.isEmpty) return _buildEmptyState();
     final game = _game ?? games.first;
     final report = _report;
@@ -339,167 +357,203 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         _onScrubAction(action, game, r);
       },
       child: LayoutBuilder(
-        builder: (context, constraints) {
-          final targetWide = constraints.maxWidth.isFinite &&
-              constraints.maxWidth > ArenaBreakpoints.wide;
-          return DebouncedBreakpoint<bool>(
-            target: targetWide,
-            builder: (context, wide) {
-              if (!wide) {
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      _buildHeader(games, game),
-                      const SizedBox(height: 8),
-                      _buildSourceBanner(),
-                      const SizedBox(height: 12),
-                      if (_loading)
-                        _buildLoading(game)
-                      else if (_error != null)
-                        _buildError()
-                      else if (report != null) ...<Widget>[
-                        _buildReplaySlider(game, report),
-                        const SizedBox(height: 8),
-                        KeyedSubtree(
-                          key: const ValueKey<String>('review-quality-row'),
-                          child: _buildQualityRow(game, report),
-                        ),
-                        const SizedBox(height: 12),
-                        KeyedSubtree(
-                          key: const ValueKey<String>('review-before-after'),
-                          child: _buildBeforeAfter(game),
-                        ),
-                        const SizedBox(height: 12),
-                        _buildEvalGraph(report, height: 140),
-                        const SizedBox(height: 12),
-                        KeyedSubtree(
-                          key: const ValueKey<String>('review-move-record'),
-                          child: _buildMoveRecord(game, report),
-                        ),
-                        const SizedBox(height: 12),
-                        _buildSummary(report),
-                        const SizedBox(height: 12),
-                        _buildMoveList(game, report),
-                        const SizedBox(height: 12),
-                        _buildKeyMoments(report),
-                        const SizedBox(height: 12),
-                        _buildVariantReplays(),
-                      ] else
-                        const Text('Press "Re-run review" to analyze this game.'),
-                    ],
-                  ),
-                );
-              }
-              return Padding(
-                padding: const EdgeInsets.all(16),
+        builder: (context, viewport) {
+          final wide = viewport.maxWidth >= 760;
+          final gutter = wide ? 20.0 : 12.0;
+          return SingleChildScrollView(
+            padding: EdgeInsets.all(gutter),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: wide ? 1680 : 620),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                     _buildHeader(games, game),
-                    const SizedBox(height: 8),
-                    _buildSourceBanner(),
                     const SizedBox(height: 12),
-                    if (_loading)
+                    if (game.ucis.isEmpty || report != null)
+                      LayoutBuilder(
+                        builder: (context, region) {
+                          final boardWidth = math.min(
+                            wide
+                                ? (region.maxWidth - 16) * 0.54
+                                : region.maxWidth,
+                            (viewport.maxHeight - (wide ? 176 : 220)).clamp(
+                              wide ? 300.0 : 220.0,
+                              760.0,
+                            ),
+                          );
+                          final board = SizedBox(
+                            width: boardWidth,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                KeyedSubtree(
+                                  key: const ValueKey<String>(
+                                    'review-before-after',
+                                  ),
+                                  child: _buildBeforeAfter(game),
+                                ),
+                                if (report != null && game.ucis.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  _buildReplaySlider(game, report),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    child: KeyedSubtree(
+                                      key: const ValueKey<String>(
+                                        'review-quality-row',
+                                      ),
+                                      child: _buildQualityRow(game, report),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                          final details = game.ucis.isEmpty
+                              ? const Card(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(16),
+                                    child: Text(
+                                      'This game ended before the first move.',
+                                    ),
+                                  ),
+                                )
+                              : _buildReportDetails(game, report!, wide: wide);
+                          return wide
+                              ? Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    board,
+                                    const SizedBox(width: 16),
+                                    Expanded(child: details),
+                                  ],
+                                )
+                              : Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Center(child: board),
+                                    const SizedBox(height: 12),
+                                    details,
+                                  ],
+                                );
+                        },
+                      )
+                    else if (_loading)
                       _buildLoading(game)
                     else if (_error != null)
                       _buildError()
-                    else if (report != null)
-                      Expanded(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Expanded(
-                              child: SingleChildScrollView(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    _buildReplaySlider(game, report),
-                                    const SizedBox(height: 8),
-                                    KeyedSubtree(
-                                      key: const ValueKey<String>(
-                                          'review-quality-row'),
-                                      child: _buildQualityRow(game, report),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    KeyedSubtree(
-                                      key: const ValueKey<String>(
-                                          'review-before-after'),
-                                      child: _buildBeforeAfter(game),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    _buildEvalGraph(report, height: 120),
-                                    const SizedBox(height: 8),
-                                    KeyedSubtree(
-                                      key: const ValueKey<String>(
-                                          'review-move-record'),
-                                      child: _buildMoveRecord(game, report),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            SizedBox(
-                              width: 400,
-                              child: SingleChildScrollView(
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: <Widget>[
-                                    _buildSummary(report),
-                                    const SizedBox(height: 12),
-                                    _buildMoveList(game, report),
-                                    const SizedBox(height: 12),
-                                    _buildKeyMoments(report),
-                                    const SizedBox(height: 12),
-                                    _buildVariantReplays(),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
                     else
                       const Text('Press "Re-run review" to analyze this game.'),
+                    _buildVariantReplays(),
                   ],
                 ),
-              );
-            },
+              ),
+            ),
           );
         },
       ),
     );
   }
+
+  Widget _buildReportDetails(
+    ReviewGame game,
+    ReviewReport report, {
+    required bool wide,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildEvalGraph(report, height: wide ? 180 : 140),
+        const SizedBox(height: 8),
+        _buildMoveList(game, report),
+        const SizedBox(height: 8),
+        ReviewSummary(report: report),
+        if (report.keyMoments.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _buildKeyMoments(report),
+        ],
+      ],
+    );
+  }
+
   /// Empty state when nothing has been recorded yet.
   Widget _buildEmptyState() {
+    final theme = Theme.of(context);
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        children: <Widget>[
-          const Icon(Icons.replay_outlined, size: 40),
-          const SizedBox(height: 8),
-          Text(
-            'No standard games recorded yet',
-            style: Theme.of(context).textTheme.titleMedium,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  'Game history',
+                  style: theme.textTheme.headlineSmall,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 36,
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      CircleAvatar(
+                        radius: 28,
+                        backgroundColor: theme.colorScheme.primaryContainer,
+                        foregroundColor: theme.colorScheme.onPrimaryContainer,
+                        child: const Icon(Icons.replay_outlined, size: 28),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'No standard games recorded yet',
+                        style: theme.textTheme.titleLarge,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Finished standard games appear here automatically.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 20),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          if (widget.onOpenGame != null)
+                            FilledButton.icon(
+                              onPressed: widget.onOpenGame,
+                              icon: const Icon(Icons.grid_view_rounded),
+                              label: const Text('Open game room'),
+                            ),
+                          TextButton.icon(
+                            onPressed: _refreshList,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Refresh'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              _buildVariantReplays(),
+            ],
           ),
-          const SizedBox(height: 8),
-          const Text(
-            'Finish a watch match, a play game, or a standard arena '
-            'tournament game — it lands here for review automatically.',
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          TextButton.icon(
-            onPressed: _refreshList,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Refresh'),
-          ),
-          const SizedBox(height: 16),
-          _buildVariantReplays(),
-        ],
+        ),
       ),
     );
   }
@@ -552,57 +606,71 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   /// Game picker + refresh / re-run controls.
   Widget _buildHeader(List<ReviewGame> games, ReviewGame game) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                DropdownMenu<String>(
-                  key: ValueKey<String>('game-${game.id}'),
-                  label: const Text('Game'),
-                  initialSelection: game.id,
-                  onSelected: (id) {
-                    if (id == null || id == game.id) return;
-                    _selectGame(games.firstWhere((g) => g.id == id));
-                  },
-                  dropdownMenuEntries: <DropdownMenuEntry<String>>[
-                    for (final g in games)
-                      DropdownMenuEntry(
-                        value: g.id,
-                        label:
-                            '${g.whiteLabel} vs ${g.blackLabel} '
-                            '· ${g.mode}',
-                      ),
-                  ],
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: _loading ? null : _runReview,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Re-run review'),
-                ),
-                TextButton.icon(
-                  onPressed: _refreshList,
-                  icon: const Icon(Icons.list_alt_outlined),
-                  label: const Text('Refresh list'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${games.length} recorded game${games.length == 1 ? '' : 's'} '
-              '(latest first, capped at 20) · mode: ${game.mode} · '
-              '${game.ucis.length} plies',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+    return LayoutBuilder(
+      builder: (context, constraints) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  DropdownMenu<String>(
+                    key: ValueKey<String>('game-${game.id}'),
+                    width: math.min(
+                      380,
+                      math.max(0, constraints.maxWidth - 32),
+                    ),
+                    label: const Text('Game'),
+                    initialSelection: game.id,
+                    onSelected: (id) {
+                      if (id == null || id == game.id) return;
+                      _selectGame(games.firstWhere((g) => g.id == id));
+                    },
+                    dropdownMenuEntries: <DropdownMenuEntry<String>>[
+                      for (final g in games)
+                        DropdownMenuEntry(
+                          value: g.id,
+                          label:
+                              '${g.whiteLabel} vs ${g.blackLabel} '
+                              '· ${g.mode}',
+                        ),
+                    ],
+                  ),
+                  if (game.ucis.isNotEmpty)
+                    FilledButton.tonalIcon(
+                      onPressed: _loading ? null : _runReview,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Re-run review'),
+                    ),
+                  TextButton.icon(
+                    onPressed: _refreshList,
+                    icon: const Icon(Icons.list_alt_outlined),
+                    label: const Text('Refresh list'),
+                  ),
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '${games.length} recorded game${games.length == 1 ? '' : 's'}'
+                    ' · ${game.mode} · ${game.ucis.length} half-move${game.ucis.length == 1 ? '' : 's'}',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (game.ucis.isNotEmpty) _buildSourceBanner(),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -619,27 +687,28 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         ? theme.colorScheme.primaryContainer
         : theme.colorScheme.tertiaryContainer;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: color,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Wrap(
+        spacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
           Icon(
             isStockfish ? Icons.memory_outlined : Icons.functions_outlined,
             size: 18,
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Evaluation source: ${source ?? 'resolving…'}'
-              '${isStockfish ? ' (embedded Stockfish via UCI)' : ''}'
-              '${reason.isEmpty ? '' : '\n$reason'}',
-              style: theme.textTheme.bodySmall,
-            ),
+          Text(
+            'Evaluation source: ${source == null ? 'Connecting…' : _evalSourceLabel(source)}',
+            style: theme.textTheme.labelSmall,
           ),
+          if (reason.isNotEmpty)
+            Tooltip(
+              message: redactSecrets(reason),
+              child: const Icon(Icons.info_outline, size: 18),
+            ),
         ],
       ),
     );
@@ -655,10 +724,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           children: <Widget>[
             const LinearProgressIndicator(),
             const SizedBox(height: 12),
-            Text(
-              'Reviewing ${game.ucis.length} plies — resolving the '
-              'evaluator and scoring both sides of every move…',
-            ),
+            Text('Reviewing ${game.ucis.length} moves…'),
           ],
         ),
       ),
@@ -744,37 +810,38 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     final theme = Theme.of(context);
     final move = _currentMove(report);
     if (move == null) {
-      return Text(
-        'Cursor at the start position — move the slider or tap a move '
-        'to inspect plies.',
-        style: theme.textTheme.bodySmall,
-      );
+      return Text('Start position', style: theme.textTheme.bodySmall);
     }
     final mark = qualityMarkFor(move.assessment.quality);
     return Wrap(
-      spacing: 8,
+      spacing: 10,
+      runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
         Text(_sanAt(game, move.moveIndex), style: theme.textTheme.titleLarge),
-        Chip(
-          avatar: Icon(
-            qualityIconFor(mark),
-            size: 16,
-            color: qualityColorFor(mark, brightness: theme.brightness),
+        if (move.supported)
+          Tooltip(
+            message: qualityDisplayName(move.assessment.quality),
+            child: Text(
+              mark,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+                color: qualityColorFor(mark, brightness: theme.brightness),
+              ),
+            ),
           ),
-          label: Text('$mark · ${move.assessment.quality.name}'),
-        ),
-        if (move.assessment.supported)
-          Text(
-            'Eval ${_evalLabel(move.afterCp)} '
-            '(before ${_evalLabel(move.beforeCp)})',
-            style: theme.textTheme.bodyMedium,
+        if (move.beforeCp != null && move.afterCp != null)
+          Tooltip(
+            message: 'Evaluation before and after the move',
+            child: Text(
+              '${_evalLabel(move.beforeCp)} → ${_evalLabel(move.afterCp)}',
+              style: theme.textTheme.bodyMedium,
+            ),
           ),
-        if (move.accuracy != null)
-          Text(
-            'Accuracy ${move.accuracy!.toStringAsFixed(1)}',
-            style: theme.textTheme.bodySmall,
-          ),
+        if (move.bestMoveUci case final best?
+            when move.moveIndex < game.ucis.length &&
+                best != game.ucis[move.moveIndex])
+          Text('Engine pick $best', style: theme.textTheme.bodySmall),
       ],
     );
   }
@@ -784,6 +851,18 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (cp == null) return '?';
     final pawns = cp / 100.0;
     return '${pawns >= 0 ? '+' : ''}${pawns.toStringAsFixed(2)}';
+  }
+
+  void _scrubEvalPlot(PointerEvent event, int total) {
+    if (event.kind != PointerDeviceKind.mouse ||
+        (event.buttons & (kPrimaryMouseButton | kSecondaryMouseButton)) == 0) {
+      return;
+    }
+    final plot = _evalPlotKey.currentContext?.findRenderObject();
+    if (plot is! RenderBox || !plot.hasSize || plot.size.width <= 0) return;
+    final x = plot.globalToLocal(event.position).dx;
+    final fraction = (x / plot.size.width).clamp(0.0, 1.0);
+    _seekPly((fraction * total).round(), total);
   }
 
   /// Eval graph (White-relative pawns) synced to the replay cursor.
@@ -802,8 +881,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Text(
-            'No supported evaluations — the resolved source cannot score '
-            'these positions, so no graph is drawn.',
+            'No evaluations available',
             style: theme.textTheme.bodyMedium,
           ),
         ),
@@ -816,6 +894,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       maxY = math.max(maxY, spot.y + 0.5);
     }
     final source = _handle?.resolvedSource ?? _reportSource ?? 'unknown';
+    final total = report.moves.length;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -823,68 +902,110 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(
-              'Evaluation (White-relative pawns · $source)',
+              'Evaluation · ${_evalSourceLabel(source)}',
               style: theme.textTheme.titleSmall,
             ),
             const SizedBox(height: 4),
             SizedBox(
               height: height,
-              child: LineChart(
-                LineChartData(
-                  lineTouchData: LineTouchData(
-                    enabled: true,
-                    touchCallback: (event, response) {
-                      if (event is! FlTapUpEvent) return;
-                      final hit = response?.lineBarSpots;
-                      if (hit == null || hit.isEmpty) return;
-                      final total = report.moves.length;
-                      _seekPly(hit.first.x.round().clamp(0, total), total);
-                    },
-                  ),
-                  titlesData: const FlTitlesData(
-                    show: true,
-                    topTitles: AxisTitles(
-                      sideTitles: SideTitles(showTitles: false),
+              child: Listener(
+                onPointerDown: (event) => _scrubEvalPlot(event, total),
+                onPointerMove: (event) => _scrubEvalPlot(event, total),
+                child: LineChart(
+                  LineChartData(
+                    lineTouchData: LineTouchData(
+                      enabled: true,
+                      touchTooltipData: LineTouchTooltipData(
+                        fitInsideHorizontally: true,
+                        fitInsideVertically: true,
+                        getTooltipItems: (hits) => [
+                          for (final hit in hits)
+                            LineTooltipItem(
+                              'Ply ${hit.x.toInt()} · ${_evalLabel(hit.x == 0 ? report.moves.first.beforeCp : report.moves[hit.x.toInt() - 1].afterCp)}',
+                              TextStyle(
+                                color: theme.colorScheme.onInverseSurface,
+                              ),
+                            ),
+                        ],
+                        getTooltipColor: (_) =>
+                            theme.colorScheme.inverseSurface,
+                      ),
+                      touchCallback: (event, response) {
+                        if (event is! FlTapUpEvent) return;
+                        final hit = response?.lineBarSpots;
+                        if (hit == null || hit.isEmpty) return;
+                        _seekPly(hit.first.x.round().clamp(0, total), total);
+                      },
                     ),
-                    rightTitles: AxisTitles(
-                      sideTitles: SideTitles(showTitles: false),
+                    titlesData: FlTitlesData(
+                      show: true,
+                      topTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false),
+                      ),
+                      rightTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false),
+                      ),
+                      leftTitles: const AxisTitles(
+                        sideTitles: SideTitles(
+                          showTitles: true,
+                          reservedSize: 34,
+                          minIncluded: false,
+                          maxIncluded: false,
+                        ),
+                      ),
+                      bottomTitles: AxisTitles(
+                        sideTitles: SideTitles(
+                          showTitles: true,
+                          reservedSize: 26,
+                          interval: math.max(
+                            1.0,
+                            (report.moves.length / 10).ceilToDouble(),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                  gridData: const FlGridData(show: true),
-                  borderData: FlBorderData(show: false),
-                  minY: minY,
-                  maxY: maxY,
-                  lineBarsData: <LineChartBarData>[
-                    LineChartBarData(
-                      spots: spots,
-                      isCurved: true,
-                      color: theme.colorScheme.primary,
-                      barWidth: 3,
-                      dotData: const FlDotData(show: true),
+                    gridData: const FlGridData(
+                      show: true,
+                      drawVerticalLine: false,
                     ),
-                  ],
-                  extraLinesData: ExtraLinesData(
-                    horizontalLines: <HorizontalLine>[
-                      HorizontalLine(
-                        y: 0,
-                        color: theme.colorScheme.outlineVariant,
-                        strokeWidth: 1,
+                    borderData: FlBorderData(show: false),
+                    minX: 0,
+                    maxX: math.max(total, 1).toDouble(),
+                    minY: minY,
+                    maxY: maxY,
+                    lineBarsData: <LineChartBarData>[
+                      LineChartBarData(
+                        spots: spots,
+                        isCurved: true,
+                        color: theme.colorScheme.primary,
+                        barWidth: 3,
+                        dotData: FlDotData(show: spots.length <= 48),
                       ),
                     ],
-                    verticalLines: <VerticalLine>[
-                      VerticalLine(
-                        x: _ply.toDouble(),
-                        color: theme.colorScheme.error,
-                        strokeWidth: 2,
-                      ),
-                    ],
+                    extraLinesData: ExtraLinesData(
+                      horizontalLines: <HorizontalLine>[
+                        HorizontalLine(
+                          y: 0,
+                          color: theme.colorScheme.outlineVariant,
+                          strokeWidth: 1,
+                        ),
+                      ],
+                      verticalLines: <VerticalLine>[
+                        VerticalLine(
+                          x: _ply.toDouble(),
+                          color: theme.colorScheme.error,
+                          strokeWidth: 2,
+                        ),
+                      ],
+                    ),
                   ),
+                  chartRendererKey: _evalPlotKey,
+                  duration: Duration.zero,
                 ),
               ),
             ),
             Text(
-              'Scores are White-relative and clamped to ±10 pawns; '
-              'mate-anchored scores saturate the scale.',
+              'White-relative · Drag to scrub',
               style: theme.textTheme.labelSmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -900,7 +1021,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   /// Before/after boards around the replay cursor.
   Widget _buildBeforeAfter(ReviewGame game) {
-    final theme = Theme.of(context);
     final lastIndex = math.max(0, _fens.length - 1);
     final afterIndex = math.max(0, math.min(_ply, lastIndex));
     final lastUci = _ply >= 1 && _ply - 1 < game.ucis.length
@@ -927,44 +1047,38 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       themeRegistryProvider.select((r) => r.pieceTheme),
     );
     final bright = lastUci != null && _ply >= 1;
+    final board = Align(
+      alignment: Alignment.topCenter,
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: AspectRatio(
+          aspectRatio: 1,
+          child: Chessboard(
+            squares: _squaresAt(afterIndex),
+            boardTheme: boardTheme,
+            pieceTheme: pieceTheme,
+            lastFrom: bright ? lastUci.substring(0, 2) : null,
+            lastTo: bright ? lastUci.substring(2, 4) : null,
+            motion: scrubMotionFor(motionUci, _scrubDelta),
+            interactive: false,
+            showCoordinates: true,
+          ),
+        ),
+      ),
+    );
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 560),
-                child: AspectRatio(
-                  aspectRatio: 1,
-                  child: Chessboard(
-                    squares: _squaresAt(afterIndex),
-                    boardTheme: boardTheme,
-                    pieceTheme: pieceTheme,
-                    lastFrom: bright ? lastUci.substring(0, 2) : null,
-                    lastTo: bright ? lastUci.substring(2, 4) : null,
-                    motion: scrubMotionFor(motionUci, _scrubDelta),
-                    interactive: false,
-                    showCoordinates: true,
-                  ),
-                ),
-              ),
-            ),
-            if (bright) ...<Widget>[
-              const SizedBox(height: 4),
-              Text(
-                'Last move: $lastUci',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
+          children: <Widget>[board],
         ),
       ),
     );
   }
+
   /// Board squares for FEN-history [index] (FEN or variant JSON payload).
   Map<String, String> _squaresAt(int index) {
     if (_fens.isEmpty) return const <String, String>{};
@@ -972,140 +1086,19 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     return squaresOfPayload(_fens[safe]);
   }
 
-  /// Move record for the cursor ply: UCI/SAN, phrase, fallback, rationale.
-  Widget _buildMoveRecord(ReviewGame game, ReviewReport report) {
-    final theme = Theme.of(context);
-    final move = _currentMove(report);
-    if (move == null) return const SizedBox.shrink();
-    final index = move.moveIndex;
-    final uci = index < game.ucis.length ? game.ucis[index] : '?';
-    final phrase = index < game.phrases.length ? game.phrases[index] : null;
-    final annotation = move.annotations.isEmpty
-        ? null
-        : move.annotations.join('; ');
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('Move record', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 6),
-            SelectableText(
-              '${_sanAt(game, index)} · $uci'
-              '${move.moverIsWhite ? ' (White)' : ' (Black)'}'
-              ' · sources: ${move.beforeSource} → ${move.afterSource}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontFamily: 'monospace',
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(move.assessment.rationale),
-            if (annotation != null) ...<Widget>[
-              const SizedBox(height: 4),
-              Text(
-                'Annotations: ${redactSecrets(annotation)}',
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-            if (phrase != null && phrase.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const Icon(Icons.format_quote_outlined, size: 18),
-                  const SizedBox(width: 6),
-                  Expanded(child: Text('“${redactSecrets(phrase)}”')),
-                ],
-              ),
-            ],
-            const SizedBox(height: 6),
-            Text(
-              'Raw per-ply tool-call JSON is not part of the stored '
-              'record yet — see the wiring point in this file’s docs.',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Summary: text, per-side accuracy and quality counts.
-  Widget _buildSummary(ReviewReport report) {
-    final theme = Theme.of(context);
-    const markOrder = <String>['!!', '!', 'ok', '!?', '?', '??'];
-    final chips = <Widget>[];
-    for (final mark in markOrder) {
-      var count = 0;
-      report.qualityCounts.forEach((name, value) {
-        // Tier names → UI marks: unsupported/good share 'ok'; match by the
-        // mark each tier maps to.
-        if (qualityMarkFor(_qualityForName(name)) == mark) count += value;
-      });
-      if (count > 0) {
-        chips.add(
-          Chip(
-            avatar: Icon(
-              qualityIconFor(mark),
-              size: 14,
-              color: qualityColorFor(mark, brightness: theme.brightness),
-            ),
-            label: Text('$mark $count'),
-            visualDensity: VisualDensity.compact,
-          ),
-        );
-      }
-    }
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('Summary', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 6),
-            Text(report.summary),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                StatChip(
-                  label: 'White accuracy',
-                  value: _accuracyLabel(report.whiteAccuracy),
-                  icon: Icons.check_circle_outline,
-                ),
-                StatChip(
-                  label: 'Black accuracy',
-                  value: _accuracyLabel(report.blackAccuracy),
-                  icon: Icons.check_circle_outline,
-                ),
-                ...chips,
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Tier name → [MoveQuality] (unknown names map to `unsupported`).
-  MoveQuality _qualityForName(String name) {
-    for (final quality in MoveQuality.values) {
-      if (quality.name == name) return quality;
-    }
-    return MoveQuality.unsupported;
-  }
-
-  /// Accuracy mean as `xx.x` or `n/a`.
-  String _accuracyLabel(double? value) =>
-      value == null ? 'n/a' : value.toStringAsFixed(1);
+  String _evalSourceLabel(String source) => switch (source) {
+    EngineSources.stockfishUci => 'Stockfish',
+    EngineSources.wintrChess => 'WintrChess',
+    EngineSources.heuristic => 'Heuristic',
+    _ => source,
+  };
 
   /// Clickable move list with quality/error marks.
-  Widget _buildMoveList(ReviewGame game, ReviewReport report) {
+  Widget _buildMoveList(
+    ReviewGame game,
+    ReviewReport report, {
+    double maxHeight = 240,
+  }) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -1121,7 +1114,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
               currentIndex: _ply - 1,
               qualityMarks: <int, String>{
                 for (var i = 0; i < report.moves.length; i++)
-                  i: qualityMarkFor(report.moves[i].assessment.quality),
+                  if (report.moves[i].supported)
+                    i: qualityMarkFor(report.moves[i].assessment.quality),
               },
               errorPlies: <int>{
                 for (var i = 0; i < game.fallbackFlags.length; i++)
@@ -1131,15 +1125,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                 ply + 1,
                 math.min(game.ucis.length, report.moves.length),
               ),
-              maxHeight: 240,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Fallback plies are marked with ⚠ (seeded moves are never '
-              'attributed to an agent).',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
+              maxHeight: maxHeight,
             ),
           ],
         ),

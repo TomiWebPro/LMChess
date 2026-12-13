@@ -27,6 +27,7 @@
 library;
 
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 
 import '../agent/agent_config.dart';
 import '../agent/agent_runner.dart';
@@ -146,6 +147,8 @@ abstract class TurnPumpHost {
 /// state [host], the [AgentRunner], the [ChessClock] and the
 /// [onEvent] (`GameEvent`) sink. No UI imports.
 class TurnPump {
+  late final String _sessionId = const Uuid().v4();
+
   /// Orchestrator-owned state handle.
   final TurnPumpHost host;
 
@@ -360,6 +363,7 @@ class TurnPump {
           mode: host.config.mode.name,
           color: color,
           timersMs: {'white': clock.remainingW, 'black': clock.remainingB},
+          sessionId: '${_sessionId}_$color',
         ),
         seed: seed ?? host.config.seed,
         providerOverride: providerOverride,

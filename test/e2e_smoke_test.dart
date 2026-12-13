@@ -22,6 +22,7 @@
 //
 // GPLv3 note: imports GPLv3 project code (Stockfish adapter bounds,
 // WintrChess-derived review module) — same license as the application.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -47,6 +48,7 @@ import 'package:llm_chess_arena/src/review/stockfish_evaluator.dart';
 import 'package:llm_chess_arena/src/review/wintr_review.dart';
 import 'package:llm_chess_arena/src/stats/event_log.dart';
 import 'package:llm_chess_arena/src/stats/metrics.dart';
+import 'package:llm_chess_arena/src/stockfish/stockfish_move.dart';
 import 'package:llm_chess_arena/src/variant/chaotic_engine.dart';
 import 'package:llm_chess_arena/src/variant/interpretation.dart';
 import 'package:llm_chess_arena/src/variant/selection.dart';
@@ -408,7 +410,39 @@ Future<void> _stockfish(String binary) async {
   );
   await scene.connect();
   final unsupported = await scene.evaluate('{"variant":"chaotic"}');
-  await scene.dispose();
+  final base = VariantBoard.fromStandard(Position.initial());
+  final variant = VariantBoard(
+    squares: {
+      ...base.squares,
+      Square.fromName('e3'): const VariantPiece(
+        id: 'extra-king',
+        type: PieceType.king,
+        color: PieceColor.white,
+      ),
+    },
+    sideToMove: PieceColor.white,
+  );
+  try {
+    final provider = await chaoticStockfishMoveProvider(
+      variant,
+      ['g1f3'],
+      elo: 1500,
+      seed: 1,
+      evaluator: scene,
+    );
+    final events = await provider
+        .streamMove(const AgentRequest(systemPrompt: '', userPrompt: ''))
+        .toList();
+    final move = MoveToolCall.fromJson(
+      jsonDecode(events.singleWhere(
+        (event) => event.kind == StreamEventKind.toolCallCompleted,
+      ).toolArgsJson!) as Map<String, dynamic>,
+    );
+    expect(move.phrase, 'Stockfish projection');
+    expect(variant.pieceAt(Square.fromName(move.from))?.color, PieceColor.white);
+  } finally {
+    await scene.dispose();
+  }
   check(!unsupported.supported,
       'variant JSON reported unsupported (no fake engine score)');
 }

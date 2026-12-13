@@ -245,10 +245,17 @@ class VariantReviewService {
     if (projection.positions.isEmpty) {
       return _cache[key] = _heuristic(board, projection.unsupportedReason);
     }
+    if (evaluator is HeuristicEvaluator) {
+      return _cache[key] = _heuristic(
+        board,
+        'Engine unavailable. Using the variant board evaluator.',
+      );
+    }
 
     final samples = <int>[];
     final sources = <String>{};
-    var partial = false;
+    var partial =
+        projection.positions.length < projection.sampledRoyalCombinations;
     final stopwatch = Stopwatch()..start();
     for (final projected in projection.positions) {
       if (options.gameBudget > Duration.zero &&
@@ -290,7 +297,8 @@ class VariantReviewService {
       samples: samples,
       source: source,
       supported: true,
-      sampled: projection.sampledRoyalCombinations <
+      sampled:
+          projection.sampledRoyalCombinations <
           projection.totalRoyalCombinations,
       partial: partial,
       projection: projection,
@@ -370,11 +378,15 @@ class VariantReviewService {
     final beforeCp = before.scoreCp;
     final afterCp = after.scoreCp;
     final supported = before.supported && after.supported;
+    final estimatesOnly =
+        before.source == 'variant-heuristic' ||
+        after.source == 'variant-heuristic';
     final moverBefore = beforeCp == null
         ? null
         : (moverIsWhite ? beforeCp : -beforeCp);
-    final moverAfter =
-        afterCp == null ? null : (moverIsWhite ? afterCp : -afterCp);
+    final moverAfter = afterCp == null
+        ? null
+        : (moverIsWhite ? afterCp : -afterCp);
     final loss = moverBefore == null || moverAfter == null
         ? null
         : moverBefore - moverAfter;
@@ -382,17 +394,22 @@ class VariantReviewService {
     final moverKingsAfter = facts.moverKingsAfter;
     final enemyKingsAfter = facts.enemyKingsAfter;
     final afterBoard = record.boardAt(index + 1);
-    final kingCapturableNext = moverKingsAfter == 1 &&
-        VariantEvaluator.attacksKing(afterBoard, moverIsWhite
-            ? PieceColor.black
-            : PieceColor.white);
-    final mateAgainstMover = afterCp != null &&
+    final kingCapturableNext =
+        moverKingsAfter == 1 &&
+        VariantEvaluator.attacksKing(
+          afterBoard,
+          moverIsWhite ? PieceColor.black : PieceColor.white,
+        );
+    final mateAgainstMover =
+        afterCp != null &&
         (moverIsWhite
             ? afterCp <= -variantMateScore
             : afterCp >= variantMateScore);
-    final wasAlreadyLost = facts.moverKingsBefore == 0 ||
+    final wasAlreadyLost =
+        facts.moverKingsBefore == 0 ||
         (moverBefore != null && moverBefore <= -variantMateScore);
-    final wasAlreadyWinning = moverBefore != null &&
+    final wasAlreadyWinning =
+        moverBefore != null &&
         (moverBefore >= alreadyWinningCp || moverBefore >= variantMateScore);
 
     final assessment = classifyVariantMove(
@@ -412,6 +429,9 @@ class VariantReviewService {
       wasAlreadyWinning: wasAlreadyWinning,
       moverKingsAfter: moverKingsAfter,
       source: after.source,
+      estimatesOnly: estimatesOnly,
+      isModelAttempt:
+          !ply.fallback && ply.attempt.source == VariantAttemptSource.model,
     );
 
     final annotations = <String>[
@@ -419,7 +439,7 @@ class VariantReviewService {
       ...?before.projection?.transforms,
     ];
 
-    final accuracy = beforeCp == null || afterCp == null
+    final accuracy = estimatesOnly || beforeCp == null || afterCp == null
         ? null
         : moveAccuracy(
             moverPointsLoss(
@@ -443,13 +463,11 @@ class VariantReviewService {
       beforeScore: before,
       afterScore: after,
       illegalAttempt: !ply.wasLegal,
-      interpreted: ply.interpretationKind == VariantInterpretationKind.interpreted,
+      interpreted:
+          ply.interpretationKind == VariantInterpretationKind.interpreted,
       kingCapture: facts.capturesEnemyKing,
-      instantLoss: assessment.quality == MoveQuality.superBlunder &&
-          assessment.tags.contains('instant-loss'),
-      lowConfidence: after.source == 'variant-heuristic' ||
-          after.sampled ||
-          after.partial,
+      instantLoss: assessment.tags.contains('instant-loss'),
+      lowConfidence: estimatesOnly || after.sampled || after.partial,
       annotations: annotations,
       accuracy: accuracy,
     );

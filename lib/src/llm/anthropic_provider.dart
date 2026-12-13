@@ -90,7 +90,13 @@ class AnthropicProvider extends LlmProvider {
   String get _base => baseUrl.replaceAll(RegExp(r'/+$'), '');
 
   Map<String, String> get _headers => jsonHeaders(
-    extra: {'x-api-key': apiKey, 'anthropic-version': anthropicApiVersion},
+    extra: {
+      'x-api-key': apiKey,
+      'anthropic-version': anthropicApiVersion,
+      if (const bool.fromEnvironment('dart.library.js_interop') &&
+          Uri.tryParse(_base)?.host == 'api.anthropic.com')
+        'anthropic-dangerous-direct-browser-access': 'true',
+    },
   );
 
   @override

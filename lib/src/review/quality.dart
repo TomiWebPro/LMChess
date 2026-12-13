@@ -24,22 +24,17 @@
 /// | 26 – 60      | [MoveQuality.good]                           |
 /// | 61 – 120     | [MoveQuality.inaccuracy]                      |
 /// | 121 – 250    | [MoveQuality.mistake]                         |
-/// | 251 – 500    | [MoveQuality.blunder]                         |
-/// | > 500        | [MoveQuality.superBlunder]                    |
+/// | >= 251       | [MoveQuality.blunder]                         |
 ///
 /// Special cases (checked first, in order):
 ///
 /// 1. `supported == false` → [MoveQuality.unsupported] (never guess).
-/// 2. `exposesOwnKing == true` → [MoveQuality.superBlunder] (self king
+/// 2. `exposesOwnKing == true` → [MoveQuality.blunder] (self king
 ///    exposure loses by force under king-capture rules).
 /// 3. `isKingCapture == true` (the move decisively enables/captures the
-///    enemy king) → [MoveQuality.superBrilliant].
+///    enemy king) → [MoveQuality.brilliant].
 /// 4. Large gains (`gainCp >= 300`, i.e. `lossCp <= -300`) with an
-///    otherwise sound move → [MoveQuality.brilliant]; gains in
-///    `150..299` → [MoveQuality.superBrilliant] is NOT used (reserved
-///    for king captures) — these map to [MoveQuality.best] with a
-///    "winning" rationale. (Rationale: keep the top tier semantically
-///    tied to the variant's decisive mechanic.)
+///    otherwise sound move → [MoveQuality.brilliant].
 /// 5. Illegal-but-harmless: [wasIllegalAttempt] alone never changes the
 ///    tier — only the resulting [lossCp] matters. A recovered illegal
 ///    attempt that still finds the best move is [MoveQuality.best] with
@@ -52,7 +47,7 @@ enum MoveQuality {
   /// No evaluation available (engine/heuristic unsupported or missing).
   unsupported,
 
-  /// Decisive king-capture enabler (chaotic) — reserved tier.
+  /// A large gain from the resolution of an invalid AI attempt.
   superBrilliant,
 
   /// Deep winning sacrifice / large sound gain.
@@ -73,10 +68,10 @@ enum MoveQuality {
   /// Clear error (loss 121–250 cp).
   mistake,
 
-  /// Severe error (loss 251–500 cp).
+  /// Severe error (loss of at least 251 cp).
   blunder,
 
-  /// Game-losing swing (loss > 500 cp) or self-king exposure.
+  /// A large loss from the resolution of an invalid AI attempt.
   superBlunder,
 }
 
@@ -116,14 +111,14 @@ class QualityAssessment {
 
   /// Serializes with stable field ordering.
   Map<String, Object?> toJson() => <String, Object?>{
-        'quality': quality.name,
-        'lossCp': lossCp,
-        'rationale': rationale,
-        'beforeCp': beforeCp,
-        'afterCp': afterCp,
-        'supported': supported,
-        'tags': tags,
-      };
+    'quality': quality.name,
+    'lossCp': lossCp,
+    'rationale': rationale,
+    'beforeCp': beforeCp,
+    'afterCp': afterCp,
+    'supported': supported,
+    'tags': tags,
+  };
 
   @override
   String toString() => 'QualityAssessment($quality, lossCp=$lossCp)';
@@ -138,11 +133,13 @@ class QualityAssessment {
 ///   auto-penalizes: only [lossCp] moves the tier; the flag appends a
 ///   note to the rationale.
 /// * [isKingCapture]: the move decisively captures/enables capture of
-///   the enemy king → [MoveQuality.superBrilliant].
+///   the enemy king → [MoveQuality.brilliant].
 /// * [exposesOwnKing]: the move exposes the mover's own king to capture
-///   → [MoveQuality.superBlunder]. Defaults to false.
+///   → [MoveQuality.blunder]. Defaults to false.
 /// * [supported]: false when no evaluation backs the scores →
 ///   [MoveQuality.unsupported] regardless of inputs.
+/// * [matchedBestMove]: false when an engine preferred a different move.
+///   Close alternatives can earn [MoveQuality.excellent].
 QualityAssessment classify({
   required int? beforeCp,
   required int? afterCp,
@@ -151,12 +148,14 @@ QualityAssessment classify({
   required bool isKingCapture,
   required bool supported,
   bool exposesOwnKing = false,
+  bool? matchedBestMove,
 }) {
   if (!supported) {
     return QualityAssessment(
       quality: MoveQuality.unsupported,
       lossCp: null,
-      rationale: 'Position evaluation is not supported for this variant; '
+      rationale:
+          'Position evaluation is not supported for this variant; '
           'no quality judgment is made.',
       beforeCp: beforeCp,
       afterCp: afterCp,
@@ -165,9 +164,10 @@ QualityAssessment classify({
   }
   if (exposesOwnKing) {
     return QualityAssessment(
-      quality: MoveQuality.superBlunder,
+      quality: MoveQuality.blunder,
       lossCp: _loss(beforeCp, afterCp, moverIsWhite),
-      rationale: 'Move exposes the mover\'s own king to capture, '
+      rationale:
+          'Move exposes the mover\'s own king to capture, '
           'which loses by force under king-capture rules.',
       beforeCp: beforeCp,
       afterCp: afterCp,
@@ -175,9 +175,10 @@ QualityAssessment classify({
   }
   if (isKingCapture) {
     return QualityAssessment(
-      quality: MoveQuality.superBrilliant,
+      quality: MoveQuality.brilliant,
       lossCp: _loss(beforeCp, afterCp, moverIsWhite),
-      rationale: 'Decisive king capture (or forced enabler) â€” '
+      rationale:
+          'Decisive king capture (or forced enabler) â€” '
           'the game-winning mechanic.',
       beforeCp: beforeCp,
       afterCp: afterCp,
@@ -198,8 +199,6 @@ QualityAssessment classify({
       ? ' (turn included an illegal attempt, recovered).'
       : '';
 
-  // Large sound gains: brilliant, but the top tier stays reserved for
-  // king captures (see library docs).
   if (loss <= -300) {
     return QualityAssessment(
       quality: MoveQuality.brilliant,
@@ -209,7 +208,7 @@ QualityAssessment classify({
       afterCp: afterCp,
     );
   }
-  if (loss <= 10) {
+  if (loss <= 10 && matchedBestMove != false) {
     return QualityAssessment(
       quality: MoveQuality.best,
       lossCp: loss,
@@ -256,19 +255,10 @@ QualityAssessment classify({
       afterCp: afterCp,
     );
   }
-  if (loss <= 500) {
-    return QualityAssessment(
-      quality: MoveQuality.blunder,
-      lossCp: loss,
-      rationale: 'Blunder — $loss cp conceded.$illegalNote',
-      beforeCp: beforeCp,
-      afterCp: afterCp,
-    );
-  }
   return QualityAssessment(
-    quality: MoveQuality.superBlunder,
+    quality: MoveQuality.blunder,
     lossCp: loss,
-    rationale: 'Game-losing swing — $loss cp conceded.$illegalNote',
+    rationale: 'Blunder — $loss cp conceded.$illegalNote',
     beforeCp: beforeCp,
     afterCp: afterCp,
   );
