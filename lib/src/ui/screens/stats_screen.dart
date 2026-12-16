@@ -117,11 +117,11 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
         final marks = qualityLog.marks;
         final hasData = all.isNotEmpty || marks.isNotEmpty;
         return SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(20),
           child: Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1240),
+              constraints: BoxConstraints(maxWidth: hasData ? 1360 : 760),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -130,6 +130,8 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
                   if (!hasData)
                     _buildEmptyState()
                   else ...[
+                    _buildKpiStrip(filtered, turns, latencies, results),
+                    const SizedBox(height: 12),
                     _buildMetricsCard(filtered, nameOf),
                     const SizedBox(height: 12),
                     LayoutBuilder(
@@ -141,9 +143,7 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
                             : width >= 600
                             ? 2
                             : 1;
-                        final cardWidth =
-                            (width - gap * (columns - 1)) / columns;
-                        final cards = [
+                        final cards = <Widget>[
                           _chartCard(
                             'Outcomes',
                             _outcomeNote,
@@ -165,12 +165,41 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
                             _buildQualityBar(marks),
                           ),
                         ];
-                        return Wrap(
-                          spacing: gap,
-                          runSpacing: gap,
+                        if (columns == 1) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var i = 0; i < cards.length; i++) ...[
+                                if (i > 0) const SizedBox(height: gap),
+                                cards[i],
+                              ],
+                            ],
+                          );
+                        }
+                        final rows = <Widget>[];
+                        for (var start = 0; start < cards.length; start += columns) {
+                          final end = math.min(start + columns, cards.length);
+                          rows.add(
+                            IntrinsicHeight(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  for (var i = start; i < end; i++) ...[
+                                    if (i > start) const SizedBox(width: gap),
+                                    Expanded(child: cards[i]),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          );
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            for (final card in cards)
-                              SizedBox(width: cardWidth, child: card),
+                            for (var i = 0; i < rows.length; i++) ...[
+                              if (i > 0) const SizedBox(height: gap),
+                              rows[i],
+                            ],
                           ],
                         );
                       },
@@ -187,29 +216,46 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
 
   /// Honest empty state: nothing has been played or reviewed yet.
   Widget _buildEmptyState() {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                const Icon(Icons.info_outline),
-                const SizedBox(width: 8),
-                Text(
-                  'No stats yet',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ],
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: colors.primaryContainer,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Icon(
+                Icons.bar_chart_rounded,
+                size: 28,
+                color: colors.onPrimaryContainer,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'No stats yet',
+              style: theme.textTheme.titleLarge,
+              textAlign: TextAlign.center,
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Finish a game or tournament to see results and agent performance. '
-              'Review a game to add move quality data.',
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Text(
+                'Finish a game or tournament to see results and agent '
+                'performance. Review a game to add move quality data.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+                textAlign: TextAlign.center,
+              ),
             ),
             if (widget.onOpenGame != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 20),
               FilledButton.icon(
                 onPressed: widget.onOpenGame,
                 icon: const Icon(Icons.grid_view_rounded),
@@ -222,12 +268,148 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     );
   }
 
+  /// Top KPI summary cards matching dashboard proportions.
+  Widget _buildKpiStrip(
+    List<GameEventRecord> filtered,
+    List<GameEventRecord> turns,
+    List<int> latencies,
+    List<GameEventRecord> results,
+  ) {
+    final metrics = AgentMetrics.compute(filtered);
+    var totalTurns = 0;
+    var legalTurns = 0;
+    for (final m in metrics.values) {
+      totalTurns += m.turns;
+      legalTurns += (m.legalRate * m.turns).round();
+    }
+    final legalRate = totalTurns == 0
+        ? '—'
+        : '${((legalTurns / totalTurns) * 100).toStringAsFixed(0)}%';
+    final avgLatency = latencies.isEmpty
+        ? '—'
+        : '${(latencies.reduce((a, b) => a + b) / latencies.length).round()} ms';
+    final wins = results.where((r) => r.payloadJson['result'] == 'win').length;
+    final draws =
+        results.where((r) => r.payloadJson['result'] == 'draw').length;
+    final losses =
+        results.where((r) => r.payloadJson['result'] == 'loss').length;
+
+    Widget kpiCard(String label, String value, IconData icon) {
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 18, color: colors.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      value,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final items = <Widget>[
+      kpiCard('Recorded turns', '${turns.length}', Icons.bolt_outlined),
+      kpiCard('Legal move rate', legalRate, Icons.check_circle_outline),
+      kpiCard('Avg response', avgLatency, Icons.timer_outlined),
+      kpiCard(
+        'Results (W-D-L)',
+        results.isEmpty ? '—' : '$wins-$draws-$losses',
+        Icons.emoji_events_outlined,
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 12.0;
+        final cols = constraints.maxWidth >= 900
+            ? 4
+            : constraints.maxWidth >= 520
+            ? 2
+            : 1;
+        if (cols == 1) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < items.length; i++) ...[
+                if (i > 0) const SizedBox(height: gap),
+                items[i],
+              ],
+            ],
+          );
+        }
+        final rows = <Widget>[];
+        for (var start = 0; start < items.length; start += cols) {
+          final end = math.min(start + cols, items.length);
+          rows.add(
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = start; i < end; i++) ...[
+                    if (i > start) const SizedBox(width: gap),
+                    Expanded(child: items[i]),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0) const SizedBox(height: gap),
+              rows[i],
+            ],
+          ],
+        );
+      },
+    );
+  }
+
   /// Agent/mode filter dropdowns + reset + visible-row count.
   Widget _buildFilters(
     List<GameEventRecord> all,
     int turnCount,
     String Function(String) nameOf,
   ) {
+    final theme = Theme.of(context);
     final agentIds = <String>{
       for (final r in all)
         if (r.payloadJson['agentId'] is String)
@@ -237,48 +419,57 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
       for (final r in all)
         if (r.payloadJson['mode'] is String) r.payloadJson['mode']! as String,
     }.toList()..sort();
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: <Widget>[
-        DropdownMenu<String?>(
-          key: ValueKey<String>('agent-${_agentId ?? 'all'}'),
-          width: 196,
-          label: const Text('Agent'),
-          initialSelection: _agentId,
-          onSelected: (v) => setState(() => _agentId = v),
-          dropdownMenuEntries: <DropdownMenuEntry<String?>>[
-            const DropdownMenuEntry(value: null, label: 'All agents'),
-            for (final id in agentIds)
-              DropdownMenuEntry(value: id, label: nameOf(id)),
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            Text('Statistics', style: theme.textTheme.titleMedium),
+            const SizedBox(width: 4),
+            DropdownMenu<String?>(
+              key: ValueKey<String>('agent-${_agentId ?? 'all'}'),
+              width: 196,
+              label: const Text('Agent'),
+              initialSelection: _agentId,
+              onSelected: (v) => setState(() => _agentId = v),
+              dropdownMenuEntries: <DropdownMenuEntry<String?>>[
+                const DropdownMenuEntry(value: null, label: 'All agents'),
+                for (final id in agentIds)
+                  DropdownMenuEntry(value: id, label: nameOf(id)),
+              ],
+            ),
+            DropdownMenu<String?>(
+              key: ValueKey<String>('mode-${_mode ?? 'all'}'),
+              width: 164,
+              label: const Text('Variant'),
+              initialSelection: _mode,
+              onSelected: (v) => setState(() => _mode = v),
+              dropdownMenuEntries: <DropdownMenuEntry<String?>>[
+                const DropdownMenuEntry(value: null, label: 'All variants'),
+                for (final m in modes) DropdownMenuEntry(value: m, label: m),
+              ],
+            ),
+            if (_agentId != null || _mode != null)
+              TextButton.icon(
+                onPressed: () => setState(() {
+                  _agentId = null;
+                  _mode = null;
+                }),
+                icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+                label: const Text('Reset filters'),
+              ),
+            Text(
+              '$turnCount turn${turnCount == 1 ? '' : 's'} match the filters',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
           ],
         ),
-        DropdownMenu<String?>(
-          key: ValueKey<String>('mode-${_mode ?? 'all'}'),
-          width: 164,
-          label: const Text('Variant'),
-          initialSelection: _mode,
-          onSelected: (v) => setState(() => _mode = v),
-          dropdownMenuEntries: <DropdownMenuEntry<String?>>[
-            const DropdownMenuEntry(value: null, label: 'All variants'),
-            for (final m in modes) DropdownMenuEntry(value: m, label: m),
-          ],
-        ),
-        if (_agentId != null || _mode != null)
-          TextButton.icon(
-            onPressed: () => setState(() {
-              _agentId = null;
-              _mode = null;
-            }),
-            icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
-            label: const Text('Reset filters'),
-          ),
-        Text(
-          '$turnCount turn${turnCount == 1 ? '' : 's'} match the filters',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-      ],
+      ),
     );
   }
 
@@ -451,14 +642,14 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     final theme = Theme.of(context);
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(title, style: theme.textTheme.titleSmall),
+            const SizedBox(height: 10),
+            SizedBox(height: 160, width: double.infinity, child: chart),
             const SizedBox(height: 8),
-            SizedBox(height: 144, width: double.infinity, child: chart),
-            const SizedBox(height: 6),
             Text(
               note,
               maxLines: 2,

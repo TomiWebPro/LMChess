@@ -275,27 +275,43 @@ class PlayerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final lowClock = isActive && clockSeconds != null && clockSeconds! <= 20;
+    final clockBg = !isActive
+        ? colors.surfaceContainerHighest
+        : lowClock
+        ? colors.error
+        : colors.primary;
+    final clockFg = !isActive
+        ? colors.onSurfaceVariant
+        : lowClock
+        ? colors.onError
+        : colors.onPrimary;
     final card = SizedBox(
       height: height,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: isActive
-                ? theme.colorScheme.primary
-                : theme.colorScheme.outlineVariant,
+            color: isActive ? colors.primary : colors.outlineVariant,
+            width: isActive ? 1.5 : 1,
           ),
           color: isActive
-              ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
-              : theme.colorScheme.surface,
+              ? colors.primaryContainer.withValues(alpha: 0.42)
+              : colors.surfaceContainerLow,
         ),
         child: Row(
           children: <Widget>[
             CircleAvatar(
               radius: 16,
-              backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              foregroundColor: theme.colorScheme.onSurfaceVariant,
+              backgroundColor: isActive
+                  ? colors.primary.withValues(alpha: 0.16)
+                  : colors.surfaceContainerHighest,
+              foregroundColor: isActive
+                  ? colors.primary
+                  : colors.onSurfaceVariant,
               child: Icon(
                 isHuman ? Icons.person : Icons.smart_toy_outlined,
                 size: 17,
@@ -310,15 +326,21 @@ class PlayerCard extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       Container(
-                        width: 10,
-                        height: 10,
+                        width: 11,
+                        height: 11,
                         decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isWhite ? Colors.white : Colors.black,
-                          border: Border.all(color: Colors.grey),
+                          borderRadius: BorderRadius.circular(3),
+                          color: isWhite
+                              ? const Color(0xFFFDFCFB)
+                              : const Color(0xFF1F1D24),
+                          border: Border.all(
+                            color: isWhite
+                                ? colors.outline
+                                : colors.outlineVariant,
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 7),
                       Expanded(
                         child: Text(
                           name,
@@ -334,53 +356,51 @@ class PlayerCard extends StatelessWidget {
                     Text(
                       subtitle,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: colors.onSurfaceVariant,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
                 ],
               ),
             ),
-            ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 64),
-              child: clockSeconds != null
-                  ? ExcludeSemantics(
-                      // The countdown repaints (and would re-announce) on every
-                      // second while a timed game runs. A 1 Hz live text node
-                      // spams screen readers and churns the semantics tree on
-                      // every tick, which widens the Windows
-                      // accessibility-bridge crash window
-                      // (flutter/flutter#175041: the bridge fatally mishandles
-                      // updates that race node churn). The clock is decorative
-                      // — the mover, position, and result are all announced
-                      // through stable nodes — so it stays purely visual.
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isActive
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          formatClock(clockSeconds!),
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontFeatures: const <FontFeature>[
-                              FontFeature.tabularFigures(),
-                            ],
-                            color: isActive
-                                ? theme.colorScheme.onPrimary
-                                : theme.colorScheme.onSurface,
-                          ),
-                        ),
+            if (clockSeconds != null) ...<Widget>[
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 74),
+                child: ExcludeSemantics(
+                  // The countdown repaints (and would re-announce) on every
+                  // second while a timed game runs. A 1 Hz live text node
+                  // spams screen readers and churns the semantics tree on
+                  // every tick, which widens the Windows
+                  // accessibility-bridge crash window
+                  // (flutter/flutter#175041: the bridge fatally mishandles
+                  // updates that race node churn). The clock is decorative
+                  // — the mover, position, and result are all announced
+                  // through stable nodes — so it stays purely visual.
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: clockBg,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      formatClock(clockSeconds!),
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                        color: clockFg,
                       ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -502,7 +522,7 @@ class MoveList extends StatelessWidget {
               child: Text(
                 moves[ply],
                 style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: isCurrent ? FontWeight.w700 : null,
+                  fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
                 ),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -591,6 +611,8 @@ class EvalBar extends StatelessWidget {
     required this.score,
     this.isHeuristic = true,
     this.height = 22,
+    this.direction = Axis.horizontal,
+    this.width = 24,
   });
 
   /// White-relative score in pawns.
@@ -599,8 +621,14 @@ class EvalBar extends StatelessWidget {
   /// Whether the score is a heuristic estimate (shows the watermark).
   final bool isHeuristic;
 
-  /// Bar height.
+  /// Bar height when [direction] is [Axis.horizontal].
   final double height;
+
+  /// Orientation: horizontal (stacked/panel) or vertical (beside chessboard).
+  final Axis direction;
+
+  /// Bar width when [direction] is [Axis.vertical].
+  final double width;
 
   /// Logistic mapping from pawn score to white fraction (0..1).
   static double fractionFor(double pawns) {
@@ -615,6 +643,63 @@ class EvalBar extends StatelessWidget {
     final label = score >= 0
         ? '+${score.toStringAsFixed(1)}'
         : score.toStringAsFixed(1);
+    if (direction == Axis.vertical) {
+      final whiteAhead = score >= 0;
+      return Tooltip(
+        message: isHeuristic
+            ? 'Eval $label (White-relative, heuristic)'
+            : 'Eval $label (White-relative)',
+        child: Container(
+          width: width,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              const ColoredBox(color: Color(0xFF2B2B2E)),
+              FractionallySizedBox(
+                alignment: Alignment.bottomCenter,
+                heightFactor: fraction,
+                child: const ColoredBox(color: Color(0xFFF5F5F5)),
+              ),
+              Center(
+                child: Container(
+                  height: 1.5,
+                  color: theme.colorScheme.outline.withValues(alpha: 0.45),
+                ),
+              ),
+              Align(
+                alignment: whiteAhead
+                    ? Alignment.bottomCenter
+                    : Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                        color: whiteAhead
+                            ? const Color(0xFF1F1D24)
+                            : const Color(0xFFF5F5F5),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[

@@ -477,11 +477,14 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
                     );
                   },
                 );
-          final sideBySide = results != null && constraints.maxWidth >= 1200;
+          final sideBySide = results != null && constraints.maxWidth >= 1120;
+          final preStartWide = results == null && constraints.maxWidth >= 960;
           return Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: results == null ? 720 : 1540,
+                maxWidth: results == null
+                    ? (preStartWide ? 1160 : 720)
+                    : 1440,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -498,9 +501,18 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        SizedBox(width: 440, child: config),
+                        SizedBox(width: 420, child: config),
                         const SizedBox(width: 20),
                         Expanded(child: results),
+                      ],
+                    )
+                  else if (preStartWide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(width: 460, child: config),
+                        const SizedBox(width: 20),
+                        Expanded(child: _buildPreStartPreview(agents)),
                       ],
                     )
                   else ...[
@@ -678,6 +690,149 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
     );
   }
 
+  /// Wide-screen pre-start preview card summarizing selected roster & format.
+  Widget _buildPreStartPreview(List<AgentConfig> agents) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final pickedAgents = <AgentConfig>[
+      for (final a in agents)
+        if (_selected.contains(a.id)) a,
+    ];
+    final pairs = pickedAgents.length < 2
+        ? 0
+        : pickedAgents.length * (pickedAgents.length - 1) ~/ 2;
+    final totalGames = pairs * _gamesPerPairing * _rounds;
+    final clockLabel = _clockMinutes == 0
+        ? 'Untimed'
+        : '$_clockMinutes min / side';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    Icons.emoji_events_outlined,
+                    color: colors.onPrimaryContainer,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Schedule preview',
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      Text(
+                        _chaos
+                            ? 'Round-robin · Chaos variants'
+                            : 'Round-robin · Standard chess',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                StatChip(
+                  label: 'Games',
+                  value: '$totalGames',
+                  icon: Icons.grid_view_rounded,
+                ),
+                StatChip(
+                  label: 'Pairings',
+                  value: '$pairs',
+                  icon: Icons.compare_arrows,
+                ),
+                StatChip(
+                  label: 'Clock',
+                  value: clockLabel,
+                  icon: Icons.timer_outlined,
+                ),
+                StatChip(
+                  label: 'Workers',
+                  value: '${_concurrency.round()}',
+                  icon: Icons.bolt_outlined,
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const Divider(height: 1),
+            const SizedBox(height: 14),
+            Text(
+              'Participants (${pickedAgents.length})',
+              style: theme.textTheme.titleSmall,
+            ),
+            const SizedBox(height: 8),
+            if (pickedAgents.isEmpty)
+              Text(
+                'Pick at least two agents on the left to build the round-robin schedule.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              )
+            else
+              for (final a in pickedAgents)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainer,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        const Icon(Icons.smart_toy_outlined, size: 18),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            a.name,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          a.provider == 'stockfish' ? a.summary : a.model,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// Progress card: name, mode chip, completion bar, run notice.
   Widget _buildProgress(TournamentState state) {
     final theme = Theme.of(context);
@@ -745,6 +900,7 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
   /// Standings: points from completed refs + session Elo per mode ladder.
   Widget _buildStandings(TournamentState state) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final rows = _computeStandings(state);
     return Card(
       child: Padding(
@@ -756,43 +912,139 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
               'Standings · ${state.config.mode} ladder',
               style: theme.textTheme.titleMedium,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Table(
+              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
               columnWidths: const <int, TableColumnWidth>{
                 0: FlexColumnWidth(4),
-                1: FlexColumnWidth(1),
+                1: FlexColumnWidth(1.4),
                 2: FlexColumnWidth(2),
-                3: FlexColumnWidth(2),
+                3: FlexColumnWidth(2.2),
               },
               children: <TableRow>[
+                TableRow(
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: colors.outlineVariant),
+                    ),
+                  ),
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'Agent',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'Pts',
+                        textAlign: TextAlign.right,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'W-L-D',
+                        textAlign: TextAlign.right,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6, left: 12),
+                      child: Text(
+                        'Rating',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
                 for (var i = 0; i < rows.length; i++)
                   TableRow(
+                    decoration: i.isOdd
+                        ? BoxDecoration(
+                            color: colors.surfaceContainer.withValues(
+                              alpha: 0.45,
+                            ),
+                          )
+                        : null,
                     children: <Widget>[
                       Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 8,
+                          horizontal: 4,
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Text('${i + 1}. ${rows[i].name}'),
+                            Text(
+                              '${i + 1}. ${rows[i].name}',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: i == 0
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
                             Text(
                               '${rows[i].played} game(s) this run',
-                              style: theme.textTheme.labelSmall,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      Text('${rows[i].points.toStringAsFixed(1)} pts'),
-                      Text(rows[i].record),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text('Elo ${rows[i].elo.round()}'),
-                          if (rows[i].provisional)
+                      Text(
+                        '${rows[i].points.toStringAsFixed(1)} pts',
+                        textAlign: TextAlign.right,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        rows[i].record,
+                        textAlign: TextAlign.right,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
                             Text(
-                              'provisional — ${rows[i].eloGames} games',
-                              style: theme.textTheme.labelSmall,
+                              'Elo ${rows[i].elo.round()}',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                             ),
-                        ],
+                            if (rows[i].provisional)
+                              Text(
+                                'provisional — ${rows[i].eloGames} games',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -813,7 +1065,7 @@ class _ArenaScreenState extends ConsumerState<ArenaScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth.isFinite ? constraints.maxWidth : 800;
-        final targetCols = (w / 360).ceil().clamp(1, 8);
+        final targetCols = (w / 320).floor().clamp(1, 4);
         return DebouncedBreakpoint<int>(
           target: targetCols,
           builder: (context, cols) {

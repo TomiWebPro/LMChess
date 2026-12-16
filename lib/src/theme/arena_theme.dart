@@ -41,13 +41,18 @@ ThemeData arenaTheme(Brightness brightness) {
             : const Color(0xFFE4D8DC),
       );
   final base = ThemeData(colorScheme: colors, useMaterial3: true);
-  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
+  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
   return base.copyWith(
     scaffoldBackgroundColor: colors.surface,
+    dividerTheme: DividerThemeData(
+      color: colors.outlineVariant,
+      thickness: 1,
+      space: 1,
+    ),
     textTheme: base.textTheme.copyWith(
       headlineSmall: base.textTheme.headlineSmall?.copyWith(
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.65,
+        letterSpacing: -0.5,
       ),
       titleMedium: base.textTheme.titleMedium?.copyWith(
         fontWeight: FontWeight.w700,
@@ -59,7 +64,14 @@ ThemeData arenaTheme(Brightness brightness) {
     cardTheme: CardThemeData(
       color: colors.surfaceContainerLow,
       elevation: 0,
+      margin: EdgeInsets.zero,
       shape: shape.copyWith(side: BorderSide(color: colors.outlineVariant)),
+    ),
+    tabBarTheme: TabBarThemeData(
+      dividerColor: colors.outlineVariant,
+      indicatorSize: TabBarIndicatorSize.tab,
+      labelStyle: const TextStyle(fontWeight: FontWeight.w600),
+      unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500),
     ),
     appBarTheme: AppBarTheme(
       backgroundColor: colors.surface,
@@ -87,6 +99,11 @@ ThemeData arenaTheme(Brightness brightness) {
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     ),

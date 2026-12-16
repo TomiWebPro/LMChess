@@ -18,6 +18,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1548,7 +1549,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
       motion: viewingLive ? _lastMotion : _viewMotion,
       interactive: interactive || _premoveWindow,
     );
-    Widget gamePanel({required bool split}) => ValueListenableBuilder<int>(
+    Widget gamePanel({required bool split, required bool showPanelEvalBar}) =>
+        ValueListenableBuilder<int>(
       valueListenable: _activityRevision,
       builder: (context, _, _) {
         final liveOrch = _orch;
@@ -1569,12 +1571,22 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 flex: 4,
                 child: Column(
                   children: [
-                    const SizedBox(
-                      height: 48,
-                      child: Center(child: Text('Moves')),
+                    SizedBox(
+                      height: 46,
+                      child: Center(
+                        child: Text(
+                          'Moves',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
                     ),
                     const Divider(height: 1),
-                    Expanded(child: _buildMovesPanel(displayedPosition)),
+                    Expanded(
+                      child: _buildMovesPanel(
+                        displayedPosition,
+                        showEvalBar: false,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1619,7 +1631,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 controller: _gameTabs,
                 children: [
                   activity,
-                  _buildMovesPanel(displayedPosition),
+                  _buildMovesPanel(
+                    displayedPosition,
+                    showEvalBar: showPanelEvalBar,
+                  ),
                   errors,
                 ],
               ),
@@ -1655,12 +1670,34 @@ class _GameScreenState extends ConsumerState<GameScreen>
       icon: const Icon(Icons.tune_rounded),
       label: const Text('Setup'),
     );
+    final statusColor = _result != null
+        ? theme.colorScheme.outline
+        : busy
+        ? theme.colorScheme.tertiary
+        : orch != null && orch.state != OrchestratorState.paused
+        ? theme.colorScheme.primary
+        : theme.colorScheme.outline;
     Widget controls({bool includeSetup = false, bool inlineStatus = true}) {
-      final statusLabel = Text(
-        status,
-        style: theme.textTheme.titleSmall,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
+      final statusLabel = Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: statusColor,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              status,
+              style: theme.textTheme.titleSmall,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
       );
       final actions = Wrap(
         alignment: WrapAlignment.end,
@@ -1689,12 +1726,14 @@ class _GameScreenState extends ConsumerState<GameScreen>
             Row(
               children: [
                 Expanded(child: statusLabel),
+                const SizedBox(width: 8),
                 actions,
               ],
             )
           else ...[
             statusLabel,
-            actions,
+            const SizedBox(height: 8),
+            Align(alignment: AlignmentDirectional.centerEnd, child: actions),
           ],
           if (!viewingLive)
             TextButton.icon(
@@ -1726,9 +1765,15 @@ class _GameScreenState extends ConsumerState<GameScreen>
       onEscape: _premoves.isEmpty ? null : _clearPremoves,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final gutter = constraints.maxWidth >= 740 ? 24.0 : 12.0;
-          final availableWidth = constraints.maxWidth - gutter * 2;
-          final availableHeight = constraints.maxHeight - gutter * 2;
+          final gutter = constraints.maxWidth >= 740 ? 20.0 : 12.0;
+          final availableWidth = (constraints.maxWidth - gutter * 2).clamp(
+            0.0,
+            double.infinity,
+          );
+          final availableHeight = (constraints.maxHeight - gutter * 2).clamp(
+            0.0,
+            double.infinity,
+          );
           final targetWide = availableWidth >= 740 && availableHeight >= 470;
           return DebouncedBreakpoint<bool>(
             target: targetWide,
@@ -1739,64 +1784,100 @@ class _GameScreenState extends ConsumerState<GameScreen>
                   wide && availableWidth >= 660 && availableHeight >= 450;
               const playerRows = PlayerCard.height * 2 + 16;
               const columnGap = 20.0;
-              final minimumPanel = (availableWidth * 0.30).clamp(280.0, 520.0);
-              final boardSize = sideBySide
-                  ? (availableWidth - minimumPanel - columnGap).clamp(
-                      0.0,
-                      availableHeight - playerRows,
-                    )
+              const evalBarWidth = 22.0;
+              const evalBarGap = 10.0;
+              final evalReserve = sideBySide && _showEvaluation
+                  ? evalBarWidth + evalBarGap
                   : 0.0;
-              final panelWidth = availableWidth - boardSize - columnGap;
-              final split = sideBySide && panelWidth >= 660;
+              final wantSplit =
+                  sideBySide && availableWidth >= 1460 && availableHeight >= 560;
+              final desiredPanelWidth = wantSplit
+                  ? (availableWidth * 0.40).clamp(660.0, 720.0)
+                  : (availableWidth * 0.34).clamp(340.0, 440.0);
+              final maxBoardFromWidth = (availableWidth -
+                      desiredPanelWidth -
+                      columnGap -
+                      evalReserve)
+                  .clamp(0.0, double.infinity);
+              final maxBoardFromHeight = (availableHeight - playerRows).clamp(
+                0.0,
+                920.0,
+              );
+              final boardSize = sideBySide
+                  ? math.min(maxBoardFromWidth, maxBoardFromHeight)
+                  : 0.0;
+              final remainingForPanel = (availableWidth -
+                      boardSize -
+                      columnGap -
+                      evalReserve)
+                  .clamp(0.0, double.infinity);
+              final double panelWidth = sideBySide
+                  ? (wantSplit
+                        ? math.max(
+                            660.0,
+                            math.min(desiredPanelWidth, remainingForPanel),
+                          )
+                        : math
+                              .min(desiredPanelWidth, remainingForPanel)
+                              .clamp(
+                                math.min(300.0, remainingForPanel),
+                                460.0,
+                              )
+                              .toDouble())
+                  : 0.0;
+              final split = sideBySide && wantSplit && panelWidth >= 660;
               final panel = Card(
                 clipBehavior: Clip.antiAlias,
                 margin: EdgeInsets.zero,
                 child: Column(
                   children: [
-                    if (sideBySide)
+                    if (sideBySide) ...[
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(
-                              'Game room',
-                              style: theme.textTheme.headlineSmall,
-                            ),
-                            const SizedBox(height: 8),
-                            Align(
-                              alignment: AlignmentDirectional.centerStart,
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 520,
-                                ),
-                                child: controls(
-                                  includeSetup: true,
-                                  inlineStatus: panelWidth >= 460,
-                                ),
-                              ),
-                            ),
-                          ],
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                        child: controls(
+                          includeSetup: true,
+                          inlineStatus: panelWidth >= 430,
                         ),
                       ),
-                    Expanded(child: gamePanel(split: split)),
+                      const Divider(height: 1),
+                    ],
+                    Expanded(
+                      child: gamePanel(
+                        split: split,
+                        showPanelEvalBar: !sideBySide,
+                      ),
+                    ),
                   ],
                 ),
               );
               if (sideBySide) {
+                final stageHeight = (boardSize + playerRows).clamp(
+                  0.0,
+                  availableHeight,
+                );
                 return Padding(
                   padding: EdgeInsets.all(gutter),
-                  child: Align(
-                    alignment: Alignment.topCenter,
+                  child: Center(
                     child: SizedBox(
-                      height: (boardSize + playerRows).clamp(
-                        0.0,
-                        availableHeight.clamp(0.0, double.infinity),
-                      ),
+                      height: stageHeight,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (_showEvaluation) ...[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: PlayerCard.height + 8,
+                              ),
+                              child: EvalBar(
+                                score: _materialPawns(displayedPosition),
+                                isHeuristic: true,
+                                direction: Axis.vertical,
+                                width: evalBarWidth,
+                              ),
+                            ),
+                            const SizedBox(width: evalBarGap),
+                          ],
                           SizedBox(width: boardSize, child: boardColumn),
                           const SizedBox(width: columnGap),
                           SizedBox(width: panelWidth, child: panel),
@@ -1806,6 +1887,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
                   ),
                 );
               }
+              final stackedBoardMaxWidth = math.min(
+                580.0,
+                math.max(280.0, availableHeight * 0.62),
+              );
               return SingleChildScrollView(
                 padding: EdgeInsets.all(gutter),
                 child: Center(
@@ -1814,22 +1899,43 @@ class _GameScreenState extends ConsumerState<GameScreen>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                'Game room',
-                                style: theme.textTheme.headlineSmall,
-                              ),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
                             ),
-                            setupButton,
-                          ],
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        'Game room',
+                                        style: theme.textTheme.titleMedium,
+                                      ),
+                                    ),
+                                    setupButton,
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                controls(),
+                              ],
+                            ),
+                          ),
                         ),
-                        controls(),
-                        const SizedBox(height: 8),
-                        boardColumn,
-                        const SizedBox(height: 16),
-                        SizedBox(height: 420, child: panel),
+                        const SizedBox(height: 10),
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: stackedBoardMaxWidth,
+                            ),
+                            child: boardColumn,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(height: 400, child: panel),
                       ],
                     ),
                   ),
@@ -2208,7 +2314,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
   }
 
   /// Moves tab: eval bar, SAN list with tap-to-seek, controls.
-  Widget _buildMovesPanel(Position displayedPosition) {
+  Widget _buildMovesPanel(
+    Position displayedPosition, {
+    bool showEvalBar = true,
+  }) {
     final total = _sans.length;
     final atStart = _viewPly <= 0 || total == 0;
     final atLive = _viewPly >= total;
@@ -2217,7 +2326,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (_showEvaluation) ...[
+          if (_showEvaluation && showEvalBar) ...[
             EvalBar(
               score: _materialPawns(displayedPosition),
               isHeuristic: true,
@@ -2342,11 +2451,14 @@ class _GameScreenState extends ConsumerState<GameScreen>
           const Text('No errors recorded this game.')
         else
           for (final e in errors)
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.error_outline),
-                title: Text(e.message),
-                subtitle: Text(formatEventTime(e.timestamp)),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Card(
+                child: ListTile(
+                  leading: const Icon(Icons.error_outline),
+                  title: Text(e.message),
+                  subtitle: Text(formatEventTime(e.timestamp)),
+                ),
               ),
             ),
       ],

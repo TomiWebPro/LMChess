@@ -241,16 +241,21 @@ class _VariantReplayScreenState extends ConsumerState<VariantReplayScreen> {
               target: targetWide,
               builder: (context, wide) {
                 if (wide) {
-                  return Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: boardPane,
-                        ),
+                  return Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1400),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: boardPane,
+                            ),
+                          ),
+                          SizedBox(width: 440, child: panel),
+                        ],
                       ),
-                      SizedBox(width: 440, child: panel),
-                    ],
+                    ),
                   );
                 }
                 return Column(

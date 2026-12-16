@@ -48,80 +48,118 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       Text('Appearance', style: theme.textTheme.headlineSmall),
       const SizedBox(height: 12),
       _buildPreview(registry),
-      const SizedBox(height: 16),
-      Text('Color scheme', style: theme.textTheme.titleMedium),
-      const SizedBox(height: 8),
-      SegmentedButton<ThemeMode>(
-        segments: const <ButtonSegment<ThemeMode>>[
-          ButtonSegment(
-            value: ThemeMode.light,
-            icon: Icon(Icons.light_mode_outlined),
-            label: Text('Light'),
-          ),
-          ButtonSegment(
-            value: ThemeMode.system,
-            icon: Icon(Icons.settings_outlined),
-            label: Text('System'),
-          ),
-          ButtonSegment(
-            value: ThemeMode.dark,
-            icon: Icon(Icons.dark_mode_outlined),
-            label: Text('Dark'),
-          ),
-        ],
-        selected: <ThemeMode>{mode},
-        onSelectionChanged: (s) =>
-            ref.read(themeModeProvider.notifier).state = s.first,
-      ),
-      const SizedBox(height: 16),
-      Text('Board theme', style: theme.textTheme.titleMedium),
-      RadioGroup<String>(
-        groupValue: registry.boardTheme.id,
-        onChanged: (v) {
-          if (v != null) {
-            ref.read(themeRegistryProvider).useBoardTheme(v);
-          }
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (final t in registry.boardThemes)
-              RadioListTile<String>(
-                title: Text(t.name),
-                subtitle: registry.isBuiltInBoard(t.id)
-                    ? null
-                    : const Text('Custom'),
-                value: t.id,
-                secondary: _swatch(t.lightSquare, t.darkSquare),
+      const SizedBox(height: 12),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text('Color scheme', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 10),
+              SegmentedButton<ThemeMode>(
+                segments: const <ButtonSegment<ThemeMode>>[
+                  ButtonSegment(
+                    value: ThemeMode.light,
+                    icon: Icon(Icons.light_mode_outlined),
+                    label: Text('Light'),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.system,
+                    icon: Icon(Icons.settings_outlined),
+                    label: Text('System'),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.dark,
+                    icon: Icon(Icons.dark_mode_outlined),
+                    label: Text('Dark'),
+                  ),
+                ],
+                selected: <ThemeMode>{mode},
+                onSelectionChanged: (s) =>
+                    ref.read(themeModeProvider.notifier).state = s.first,
               ),
-          ],
+            ],
+          ),
         ),
       ),
-      const SizedBox(height: 8),
-      Text('Piece theme', style: theme.textTheme.titleMedium),
-      RadioGroup<String>(
-        groupValue: registry.pieceTheme.id,
-        onChanged: (v) {
-          if (v != null) {
-            ref.read(themeRegistryProvider).usePieceTheme(v);
-          }
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (final p in registry.pieceThemes)
-              RadioListTile<String>(
-                title: Text(p.name),
-                subtitle: registry.isBuiltInPiece(p.id)
-                    ? null
-                    : const Text('Custom'),
-                value: p.id,
-                secondary: Text(
-                  '♞',
-                  style: TextStyle(fontSize: 28, color: p.blackFill),
+      const SizedBox(height: 12),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Board theme', style: theme.textTheme.titleMedium),
+              ),
+              const SizedBox(height: 4),
+              RadioGroup<String>(
+                groupValue: registry.boardTheme.id,
+                onChanged: (v) {
+                  if (v != null) {
+                    ref.read(themeRegistryProvider).useBoardTheme(v);
+                  }
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (final t in registry.boardThemes)
+                      RadioListTile<String>(
+                        title: Text(t.name),
+                        subtitle: registry.isBuiltInBoard(t.id)
+                            ? null
+                            : const Text('Custom'),
+                        value: t.id,
+                        secondary: _swatch(t.lightSquare, t.darkSquare),
+                      ),
+                  ],
                 ),
               ),
-          ],
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Piece theme', style: theme.textTheme.titleMedium),
+              ),
+              const SizedBox(height: 4),
+              RadioGroup<String>(
+                groupValue: registry.pieceTheme.id,
+                onChanged: (v) {
+                  if (v != null) {
+                    ref.read(themeRegistryProvider).usePieceTheme(v);
+                  }
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (final p in registry.pieceThemes)
+                      RadioListTile<String>(
+                        title: Text(p.name),
+                        subtitle: registry.isBuiltInPiece(p.id)
+                            ? null
+                            : const Text('Custom'),
+                        value: p.id,
+                        secondary: Text(
+                          '♞',
+                          style: TextStyle(fontSize: 28, color: p.blackFill),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       const SizedBox(height: 24),
@@ -159,73 +197,86 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         const Text('No agents yet — create one to get started.')
       else
         for (final a in agents)
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.smart_toy_outlined),
-              title: Text(a.name),
-              subtitle: Text(
-                a.provider == 'stockfish'
-                    ? a.summary
-                    : '${agentProviderLabel(a.provider)} · ${a.model}',
-              ),
-              onTap: () => _editAgent(a.id),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  IconButton(
-                    tooltip: 'Edit',
-                    icon: const Icon(Icons.edit_outlined),
-                    onPressed: () => _editAgent(a.id),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () async {
-                      final confirmed = await showDialog<bool>(
-                        context: context,
-                        builder: (dialogContext) => AlertDialog(
-                          title: const Text('Delete agent?'),
-                          content: Text(
-                            'Are you sure you want to delete "${a.name}"?',
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Card(
+              child: ListTile(
+                leading: const Icon(Icons.smart_toy_outlined),
+                title: Text(a.name),
+                subtitle: Text(
+                  a.provider == 'stockfish'
+                      ? a.summary
+                      : '${agentProviderLabel(a.provider)} · ${a.model}',
+                ),
+                onTap: () => _editAgent(a.id),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    IconButton(
+                      tooltip: 'Edit',
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: () => _editAgent(a.id),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () async {
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (dialogContext) => AlertDialog(
+                            title: const Text('Delete agent?'),
+                            content: Text(
+                              'Are you sure you want to delete "${a.name}"?',
+                            ),
+                            actions: <Widget>[
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, false),
+                                child: const Text('Cancel'),
+                              ),
+                              FilledButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, true),
+                                child: const Text('Delete'),
+                              ),
+                            ],
                           ),
-                          actions: <Widget>[
-                            TextButton(
-                              onPressed: () =>
-                                  Navigator.pop(dialogContext, false),
-                              child: const Text('Cancel'),
-                            ),
-                            FilledButton(
-                              onPressed: () =>
-                                  Navigator.pop(dialogContext, true),
-                              child: const Text('Delete'),
-                            ),
-                          ],
-                        ),
-                      );
-                      if (confirmed == true && mounted) {
-                        try {
-                          await catalog.deleteAgent(a.id);
-                        } catch (_) {
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Could not delete the agent.'),
-                            ),
-                          );
+                        );
+                        if (confirmed == true && mounted) {
+                          try {
+                            await catalog.deleteAgent(a.id);
+                          } catch (_) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Could not delete the agent.'),
+                              ),
+                            );
+                          }
                         }
-                      }
-                    },
-                  ),
-                ],
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-      const SizedBox(height: 24),
+      const SizedBox(height: 16),
     ];
     final license = [
-      Text('License & attributions', style: theme.textTheme.titleMedium),
-      const SizedBox(height: 8),
-      _buildLicenseSection(theme),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text('License & attributions', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 10),
+              _buildLicenseSection(theme),
+            ],
+          ),
+        ),
+      ),
     ];
     Widget section(List<Widget> children) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -233,12 +284,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final split = !widget.agentsFirst && constraints.maxWidth >= 1120;
+        final split = !widget.agentsFirst && constraints.maxWidth >= 1060;
         return SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: Center(
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: split ? 1510 : 780),
+              constraints: BoxConstraints(maxWidth: split ? 1360 : 780),
               child: widget.agentsFirst
                   ? section(agentSettings)
                   : split
@@ -246,7 +297,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: section(appearance)),
-                        const SizedBox(width: 28),
+                        const SizedBox(width: 24),
                         Expanded(
                           child: section([...agentSettings, ...license]),
                         ),
@@ -330,13 +381,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   /// Live preview of the active board+piece combination.
   Widget _buildPreview(ThemeRegistry registry) {
+    final theme = Theme.of(context);
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         child: Row(
           children: <Widget>[
             SizedBox(
-              width: 180,
+              width: 188,
               child: Chessboard(
                 squares: startingPosition(),
                 boardTheme: registry.boardTheme,
@@ -350,10 +402,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 legalTargets: const <String>['f3', 'h3'],
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 16),
             Expanded(
-              child: Text(
-                '${registry.boardTheme.name} board\n${registry.pieceTheme.name} pieces',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('Live preview', style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  )),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${registry.boardTheme.name} board\n${registry.pieceTheme.name} pieces',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ],
               ),
             ),
           ],

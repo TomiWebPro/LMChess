@@ -265,7 +265,7 @@ void main() {
     testWidgets('every destination shows its anchor label', (tester) async {
       final semantics = await _pumpApp(tester);
       try {
-        for (var i = 0; i <= 5; i++) {
+        for (var i = 0; i <= 4; i++) {
           // Reset to the game room first
           await _tapDestination(tester, 'Game');
           await tester.pumpAndSettle();

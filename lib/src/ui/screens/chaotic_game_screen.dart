@@ -217,114 +217,126 @@ class _ChaoticGameScreenState extends ConsumerState<ChaoticGameScreen> {
     );
     return Scaffold(
       appBar: AppBar(title: const Text('Chaotic game')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: BoardPanelLayout(
-          panelLabel: 'Moves',
-          board: SingleChildScrollView(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 560),
-                child: Column(
-                  children: [
-                    player(PieceColor.black, widget.black),
-                    const SizedBox(height: 8),
-                    Chessboard(
-                      squares: {
-                        for (final entry in board.squares.entries)
-                          entry.key.name:
-                              '${entry.value.color.isWhite ? 'w' : 'b'}${entry.value.type.letter}',
-                      },
-                      selected: interactive ? _selected : null,
-                      lastFrom: last?.wasLegal == true
-                          ? last!.attempt.fromSquareName
-                          : null,
-                      lastTo: last?.wasLegal == true
-                          ? last!.attempt.toSquareName
-                          : null,
-                      interactive: interactive,
-                      canDragSquare: owns,
-                      canDropOn: (from, to) => owns(from) && from != to,
-                      onMoveAttempt: _submit,
-                      onTapSquare: interactive
-                          ? (square) {
-                              final from = _selected;
-                              if (from != null && from != square) {
-                                _submit(from, square);
-                              } else {
-                                setState(
-                                  () => _selected = from == null && owns(square)
-                                      ? square
-                                      : null,
-                                );
-                              }
-                            }
-                          : null,
-                      boardTheme: ref.watch(
-                        themeRegistryProvider.select((r) => r.boardTheme),
-                      ),
-                      pieceTheme: ref.watch(
-                        themeRegistryProvider.select((r) => r.pieceTheme),
-                      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1320),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: BoardPanelLayout(
+              panelLabel: 'Moves',
+              panelWidth: 420,
+              board: SingleChildScrollView(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: Column(
+                      children: [
+                        player(PieceColor.black, widget.black),
+                        const SizedBox(height: 8),
+                        Chessboard(
+                          squares: {
+                            for (final entry in board.squares.entries)
+                              entry.key.name:
+                                  '${entry.value.color.isWhite ? 'w' : 'b'}${entry.value.type.letter}',
+                          },
+                          selected: interactive ? _selected : null,
+                          lastFrom: last?.wasLegal == true
+                              ? last!.attempt.fromSquareName
+                              : null,
+                          lastTo: last?.wasLegal == true
+                              ? last!.attempt.toSquareName
+                              : null,
+                          interactive: interactive,
+                          canDragSquare: owns,
+                          canDropOn: (from, to) => owns(from) && from != to,
+                          onMoveAttempt: _submit,
+                          onTapSquare: interactive
+                              ? (square) {
+                                  final from = _selected;
+                                  if (from != null && from != square) {
+                                    _submit(from, square);
+                                  } else {
+                                    setState(
+                                      () => _selected = from == null && owns(square)
+                                          ? square
+                                          : null,
+                                    );
+                                  }
+                                }
+                              : null,
+                          boardTheme: ref.watch(
+                            themeRegistryProvider.select((r) => r.boardTheme),
+                          ),
+                          pieceTheme: ref.watch(
+                            themeRegistryProvider.select((r) => r.pieceTheme),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        player(PieceColor.white, widget.white),
+                      ],
                     ),
+                  ),
+                ),
+              ),
+              panel: Card(
+                clipBehavior: Clip.antiAlias,
+                child: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Text(
+                      _error ?? status,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    if (widget.showEvaluation)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        child: EvalBar(
+                          score:
+                              VariantEvaluator.score(board, PieceColor.white) / 100,
+                        ),
+                      ),
+                    if (last != null && !last.wasLegal)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.auto_fix_high),
+                        title: Text(last.selected.title),
+                      ),
                     const SizedBox(height: 8),
-                    player(PieceColor.white, widget.white),
+                    MoveList(
+                      moves: [for (final ply in plies) ply.attempt.uci],
+                      currentIndex: _ply - 1,
+                      errorPlies: {
+                        for (final ply in plies)
+                          if (ply.fallback) ply.ply,
+                      },
+                      onTapMove: (index) => setState(() => _ply = index + 1),
+                    ),
+                    if (!atLive)
+                      TextButton(
+                        onPressed: () => setState(() => _ply = plies.length),
+                        child: const Text('Return to live position'),
+                      ),
+                    const SizedBox(height: 10),
+                    if (_record case final record?)
+                      FilledButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => VariantReplayScreen(record: record),
+                          ),
+                        ),
+                        icon: const Icon(Icons.replay_outlined),
+                        label: const Text('Review game'),
+                      )
+                    else if (!_cancellation.isCancelled)
+                      TextButton.icon(
+                        onPressed: () => setState(_stop),
+                        icon: const Icon(Icons.stop_outlined),
+                        label: const Text('Stop game'),
+                      ),
                   ],
                 ),
               ),
             ),
-          ),
-          panel: ListView(
-            children: [
-              Text(
-                _error ?? status,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              if (widget.showEvaluation)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: EvalBar(
-                    score:
-                        VariantEvaluator.score(board, PieceColor.white) / 100,
-                  ),
-                ),
-              if (last != null && !last.wasLegal)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.auto_fix_high),
-                  title: Text(last.selected.title),
-                ),
-              MoveList(
-                moves: [for (final ply in plies) ply.attempt.uci],
-                currentIndex: _ply - 1,
-                errorPlies: {
-                  for (final ply in plies)
-                    if (ply.fallback) ply.ply,
-                },
-                onTapMove: (index) => setState(() => _ply = index + 1),
-              ),
-              if (!atLive)
-                TextButton(
-                  onPressed: () => setState(() => _ply = plies.length),
-                  child: const Text('Return to live position'),
-                ),
-              if (_record case final record?)
-                FilledButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => VariantReplayScreen(record: record),
-                    ),
-                  ),
-                  icon: const Icon(Icons.replay_outlined),
-                  label: const Text('Review game'),
-                )
-              else if (!_cancellation.isCancelled)
-                TextButton.icon(
-                  onPressed: () => setState(_stop),
-                  icon: const Icon(Icons.stop_outlined),
-                  label: const Text('Stop game'),
-                ),
-            ],
           ),
         ),
       ),
